@@ -2724,9 +2724,19 @@ def test_a_match_that_no_check_shows_is_not_named(registry):
 
 
 # ---------------------------------------------------------------- the command
+class Killed(BaseException):
+    """What the command cannot catch, as when the window is closed."""
+
+
 class Terminal(io.StringIO):
     def isatty(self) -> bool:
         return True
+
+    def readline(self, *size) -> str:
+        line = super().readline(*size)
+        if line in ("^C\n", "^K\n"):
+            raise KeyboardInterrupt if line == "^C\n" else Killed
+        return line
 
 
 @pytest.fixture()
@@ -3577,7 +3587,8 @@ def test_a_project_too_large_for_the_account_is_told_before_any_question(shell, 
 
 def test_where_nobody_is_there_the_names_are_to_be_answered_first(shell, registry):
     done, out = shell["register"]()
-    assert done == 3 and "1. Answer about the names first, in " in out and "That settles each file whose" in out
+    assert done == 3 and "1. Answer about the names first, in " in out
+    assert "That settles the files that name nobody else but the owner." in out
     doc = json.loads(shell["answers"].read_text())
     doc["names"] = {"Lior Halphon": "not mine"}
     shell["answers"].write_text(json.dumps(doc))

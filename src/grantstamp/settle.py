@@ -152,11 +152,14 @@ def ask_lines(report: Report, answers: Answers, say: Say, ask: Ask, save: Callab
     """Ask each question that is open. A question can be opened up, and then its pieces are asked about. ``told``:
     whether the keys were shown before."""
     todo = deque(report.open)
-    done: list[tuple[Line, list[Line]]] = []   # what was answered, and what was opened, with its pieces
+    # what there was before each answer, and before each question that was opened: the lines, what was still to be
+    # asked, and whether that was an answer
+    done: list[tuple[list[Line], list[Line], bool]] = []
     later = told   # these questions follow from the answers to others
     while todo:
         line = todo.popleft()
-        answered = sum(not pieces for _, pieces in done)
+        lines, left = list(report.lines), [line, *todo]
+        answered = sum(answer for _, _, answer in done)
         say(f"\n{answered + 1} of {answered + 1 + len(todo)}")
         show_line(report, line, say)
         if not told:
@@ -201,24 +204,16 @@ def ask_lines(report: Report, answers: Answers, say: Say, ask: Ask, save: Callab
                     continue
                 report.lines[report.lines.index(line):report.lines.index(line) + 1] = pieces
                 todo.extendleft(reversed(pieces))
-                done.append((line, pieces))
+                done.append((lines, left, False))
                 break
             elif key == "b":
                 if not done:
                     say(("An earlier answer" if later else "This is the first question. What you said of the names")
                         + " can be changed in the answers file, once you stop here.")
                     continue
-                back, pieces = done.pop()
-                if pieces:   # it was opened just now, and none of its pieces was answered, so it is closed again
-                    todo.appendleft(line)
-                    gone = {id(todo.popleft()) for _ in pieces}
-                    at = next(k for k, x in enumerate(report.lines) if id(x) in gone)
-                    report.lines = [x for x in report.lines if id(x) not in gone]
-                    report.lines.insert(at, back)
-                    todo.appendleft(back)
-                else:
-                    back.answer = None
-                    todo.extendleft((line, back))
+                report.lines, left, _ = done.pop()   # one that was opened is closed again
+                left[0].answer = None
+                todo = deque(left)
                 save()
                 break
             elif key == "x":
@@ -234,7 +229,7 @@ def ask_lines(report: Report, answers: Answers, say: Say, ask: Ask, save: Callab
                 f" But not {count(len(some))} there that {'points' if len(some) == 1 else 'point'} at somebody else by "
                 f"{'itself' if len(some) == 1 else 'themselves'}. {'It comes' if len(some) == 1 else 'They come'} next."
                 if some and line.answer == MINE else ""))
-            done.append((line, []))
+            done.append((lines, left, True))
             save()
             break
 
@@ -647,9 +642,9 @@ def parts_in_words(report: Report, some: list[str], say: Say) -> None:
 def settle(report: Report, answers: Answers, say: Say, ask: Ask) -> Report:
     """Ask the owner everything that is open, and keep each answer as it is given. Returns the report with them. Raises
     Stopped when the owner stops, or the input ends."""
-    def save() -> None:
+    def save() -> None:   # as the terminal can close at any question
         answers.keep(report)
-        answers.save()
+        answers.save_so_far(report)
     if names := names_kept(report, answers):
         say(names)
     try:
@@ -664,7 +659,8 @@ def settle(report: Report, answers: Answers, say: Say, ask: Ask) -> Report:
                 "is not claimed. An answer can lead to more questions.")
             ask_lines(report, answers, say, ask, save)
         ask_more(report, answers, say, ask, save, told)
-        save()
+        answers.keep(report)
+        answers.save()
     except (Stopped, KeyboardInterrupt):
         save()
         raise Stopped from None
@@ -684,7 +680,7 @@ def ask_more(report: Report, answers: Answers, say: Say, ask: Ask, save: Callabl
         n = sum(len(x.at) for x in more if not x.implied)
         if not n:
             continue
-        if not more[0].by.keys().isdisjoint(CLASH):
+        if not more[0].by.keys().isdisjoint((*CLASH, "before")):
             say(f"\nOf {count(n)}, your answers say two different things.")
         else:
             say(f"\nOf the files that are left, {count(n)} " + (
