@@ -313,6 +313,35 @@ def test_an_old_version_of_a_refused_part_stays_out_after_a_stop(shell, registry
     assert kept == R.sha256_hex(code(70))[:R.SHORT]
 
 
+def test_a_stop_forgets_no_copy_of_a_file_that_is_asked_about_again(tmp_path):
+    """A copy was left out with a refused file, and stayed out when it changed. The owner opened the answer about the
+    other file, and stopped at that question. The copy had no entry any more then, so the next build registered it."""
+    bo, copy = entry("x/one.c", "Bo Chen", sha="7a" * 32), entry("src/two.c", sha="7a" * 32)
+    release([bo, copy, *OWN], tmp_path, {"Bo Chen": NOT_MINE})
+    copy = entry("src/two.c")
+    rep, _ = job([bo, copy, *OWN], tmp_path)
+    assert claimed(rep) == SRC and said_of(tmp_path) == {"x/one.c": NOT_MINE, "src/two.c": NOT_MINE}
+    write(tmp_path, lambda doc: doc["names"].update({"Bo Chen": NOT_MINE}))
+    write(tmp_path, lambda doc: [q.update(answer=OPEN) for q in doc["questions"] if q["kind"] == "names"])
+    opened = (tmp_path / "answers.json").read_bytes()
+    for _ in range(2):
+        with pytest.raises(S.Stopped):
+            terminal([bo, copy, *OWN], tmp_path, ["q"])
+        assert said_of(tmp_path) == {"x/one.c": "", "src/two.c": NOT_MINE}
+    # nor when the one about the copy itself is not answered, which comes once the file is the owner's
+    with pytest.raises(S.Stopped):
+        terminal([bo, copy, *OWN], tmp_path, ["m", "q"])
+    rep, _ = job([bo, copy, *OWN], tmp_path)
+    assert claimed(rep) == ["x/one.c", *SRC] and [paths(rep, x.at) for x in rep.open] == [["src/two.c"]]
+    # at a terminal and in a job the answers come to the same
+    for said in (MINE, NOT_MINE):
+        (tmp_path / "answers.json").write_bytes(opened)
+        rep, _, _ = terminal([bo, copy, *OWN], tmp_path, [said[0]] * 2)
+        assert set(claimed(rep)) == {*SRC, *["x/one.c", "src/two.c"] * (said == MINE)}
+        rep, _ = job([bo, copy, *OWN], tmp_path)
+        assert set(claimed(rep)) == {*SRC, *["x/one.c", "src/two.c"] * (said == MINE)} and not rep.open
+
+
 def test_the_answers_file_says_that_a_name_settled_a_very_small_file(tmp_path):
     small = {**entry("src/a.txt", "Bo Chen"), "size": 60}
     release([small, *OWN], tmp_path, {"Bo Chen": NOT_MINE})

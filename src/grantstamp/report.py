@@ -1939,8 +1939,8 @@ class Answers:
         for n, x in enumerate(self.kept):
             left = {p: (v[0], v[1] | {OVER}) if p in self.over else v for p, v in x.files.items()
                     if p not in put}
-            if x.is_copy:   # what is here is in a line, or is no copy any more
-                left = {p: v for p, v in left.items() if p not in here}
+            if x.is_copy:   # what is here is in a line, or is no copy any more, or a stop came before it was looked at
+                left = {p: v for p, v in left.items() if p not in here or p in to_come}
             elif x.answer in (NOT_MINE, NOT_SURE) and (over := {p: left.pop(p) for p in list(left) if p in self.over}):
                 # a name that was chosen later settles these, so no answer is said of them any more
                 kept.append(Kept(x.kind, x.what, "", files=over))
