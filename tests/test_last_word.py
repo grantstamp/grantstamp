@@ -143,6 +143,32 @@ def test_who_does_not_say_yes_is_asked_again(shell, registry, command):
     assert "src/web.py" in listing(shell)
 
 
+@pytest.mark.parametrize("command", ["report", "register"])
+def test_what_waited_and_is_the_owners_after_the_last_question_is_told_of(shell, registry, command):
+    """A copy waited with a file of a folder that the owner was not sure about. They left out that folder at the last
+    question, and kept the copy. The page then listed it among what they sign for, and the stamp did not hold it."""
+    plain(shell)
+    put(shell, {"kit/a/a.py": code(20, "# Copyright (c) 2019 Cy Diaz\n"), "kit/a/b.py": code(21), "kit/c.py": code(22),
+                "src/deep/b.py": code(21)})
+    typed = ["", "u", "kit", "m"]
+    if command == "report":   # which asks no registry, so it counts at once
+        done, out = shell["run"]("report", str(shell["game"]), "--settle", typed=[*typed, "y"])
+        assert done == 0 and "waited with others" not in out
+        assert "\n4 files would be registered as yours: 1 names you, 1 is yours as you said and in 2 no" in out
+        assert "points elsewhere:\n  src/deep/b.py\n" in out
+        done, out = shell["register"]()
+        assert done == 0 and "src/deep/b.py" in listing(shell) and len(listing(shell)) == 4
+        return
+    done, out = shell["register"](typed=typed)
+    page = out[out.rindex("\n3 files will be registered"):]
+    assert done == 0 and "You said that these are yours" not in page and "src/deep/b.py" not in listing(shell)
+    assert "\n1 file that waited with others is yours now, and not in this registration: src/deep/b.py. To register " \
+           "it too, press Enter here and run the same command again.\n" in page
+    done, out = shell["register"]("--version", "2")
+    assert done == 0 and "src/deep/b.py" in listing(shell) and len(listing(shell)) == 4
+    assert "points elsewhere:\n  src/deep/b.py\n" in out and "waited with others" not in out
+
+
 def test_a_part_that_was_left_out_after_all_stays_out(shell, registry):
     """The owner took a well-known part back by a slip, and left it out at the last question. The next job took it."""
     part = "steam_api64.dll"

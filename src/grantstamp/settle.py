@@ -310,7 +310,7 @@ def about_to_claim(report: Report, claimed: set[int], signs: bool = True, asks: 
                                         "would be registered as yours")
            + (f": {', '.join(parts[:-1])} and {parts[-1]}." if len(parts) > 1 else none if silent else
               f": {parts[0]}." if parts else ".")]
-    kept = [x for x in kept_though(report) if not claimed.isdisjoint(x.at)]
+    kept = [x if claimed.issuperset(x.at) else part_of(report, x, set(x.at) - claimed) for x in kept_though(report)]
     named_there = {i for x in kept if x.kind != "copy" for i in x.at}   # a question about a copy asks about them again
     kept = [x for x in (part_of(report, x, named_there) if x.kind == "copy" else x for x in kept) if x.at]
     if kept:
@@ -372,6 +372,16 @@ def about_to_claim(report: Report, claimed: set[int], signs: bool = True, asks: 
         out.append(f"The licences at the top of the project also name {who}. A file that is all theirs is not yours "
                    "to claim: " + ("type its name below." if asks else "leave such files out with --exclude."))
     return out
+
+
+def not_yet(report: Report, late: set[int], asks: bool) -> str:
+    """The files that waited with others, and are the owner's by an answer that came after the registry was asked about
+    the rest, in words. ``asks``: a person is asked next, and can stop there."""
+    one = len(late) == 1
+    return (f"{count(len(late))} that waited with others {'is' if one else 'are'} yours now, and not in this "
+            f"registration: {_named(report, sorted(late))}. " + (
+                f"To register {'it' if one else 'them'} too, press Enter here and run the same command again." if asks
+                else f"The next release has {'it' if one else 'them'}."))
 
 
 def elsewhere(report: Report, at: Iterable[int]) -> list[tuple[str, str]]:

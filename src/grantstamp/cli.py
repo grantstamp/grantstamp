@@ -1036,7 +1036,7 @@ def _report(args) -> None:
         print()
         yes = _last_question(args, None, rep, answers, b["files"], {**b, "files": [
             b["files"][i] for i in stand.ours]}, [b["files"][i] for i in stand.theirs], set(stand.ours), [],
-            "Is all of that yours?") is not None
+            "Is all of that yours?", set(stand.ours)) is not None
         if not yes:
             print("You did not say that these are yours, so a registration asks about " + (
                 "them." if not answers.looked_through else "what is new." if answers.waits else
@@ -1232,17 +1232,18 @@ LAST_KEYS = """
 
 
 def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[str, Any], theirs: list[dict[str, Any]],
-                   claimed: set[int], before: list[dict[str, Any]], question: str, room: dict[str, Any] | None = None):
+                   claimed: set[int], before: list[dict[str, Any]], question: str, checked: set[int],
+                   room: dict[str, Any] | None = None):
     """Say what is about to be signed, and ask once more. The owner can look through the files, take out what is not
     theirs after all, and take that back. It is kept as an answer, so that the next release leaves it out too. Returns
     the files that are left, those that are someone else's, and what the stamp lists of them. ``c``: None for a report,
-    which registers nothing, and then None when the answer is no."""
+    which registers nothing, and then None when the answer is no. ``checked``: what the registry was asked about."""
     from copy import deepcopy
 
     from . import settle as settle_mod
     from .client import SHIPPED, room_for
     from .fingerprint.bundle import called
-    from .report import shipped
+    from .report import settled, shipped
 
     asks = _person(args) and not getattr(args, "yes", False)
     root = _project(args)
@@ -1263,8 +1264,14 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
         if not claimed:
             back()
             continue
+        late = set(settled(rep).ours) - checked
+        if c is None and late:
+            claimed |= late
+            b = {**b, "files": [read[i] for i in sorted(claimed)]}
         for text in settle_mod.about_to_claim(rep, claimed, signs=c is not None, asks=asks):
             print(text)
+        if c is not None and late:
+            print(settle_mod.not_yet(rep, late, asks))
         if new := settle_mod.new_files(rep, answers, claimed):
             print("\n".join(["", *new]))
         listed = shipped(b["files"], theirs) if c is not None and not args.no_shipped_list and c.supports(SHIPPED) \
@@ -2033,7 +2040,7 @@ def _register(args, sending: list[bool]) -> None:
         if not b["files"]:
             sys.exit("nothing was registered: no file is left to register")
     b, theirs, listed = _last_question(args, c, rep, answers, read, b, theirs, claimed, before, "Register " + (
-        "as a co-owner?" if others else "anyway?" if overlaps else "them?"), room)
+        "as a co-owner?" if others else "anyway?" if overlaps else "them?"), set(stand.ours), room)
     if said := _does_not_fit(room, b["files"], len(listed)):
         sys.exit(f"nothing was registered: {said}\nYour answers are kept in {answers.path}, so nothing is asked twice.")
     doc = {**document(rep, answers, files_digest(b["files"])), "registered_before": before}
