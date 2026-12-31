@@ -134,6 +134,8 @@ Titles, owner names, contacts, policy messages and procedure descriptions come i
 
 A deny needs origin, something that ties the file you hold to the stamp's owner: a signature made with a key the owner proved, or an arbiter's confirmation of this exact file. `decision.origin` says which, `"key"` or `"arbiter"`, or `null` for none. Without origin a deny becomes ask, with `via` set to `origin`, and an allow is marked in the guidance as not confirmed. When another owner, who proved a code-signing key, registered the very bytes of the matched files as signed with it, and your copy is not signed with that key, an allow with no origin becomes ask too, with `via` set to `contested`, and `owner_via` says how the owner allowed. Who the content belongs to is then in dispute.
 
+Check the files that you are about to change, and not a whole project at once. In a folder of many files, small likenesses add up, and today most unrelated projects get "high" for some stamp (see the [known limits](02-solutions.md#known-limits-stated-plainly)). When a folder gets "high", check its files one by one before you tell your user anything about its owner.
+
 A folder can match several stamps. The verdict is the strictest decision among the matches of medium confidence or more, so an allowed file cannot hide a denied one. Each match carries its own decision. `matches` holds up to six of them, always including the one the verdict rests on, and `matches_total` says how many matched.
 
 Fields of a match:
