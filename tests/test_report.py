@@ -3394,8 +3394,13 @@ def test_new_files_that_are_left_out_unasked_are_shown_before_the_registry_can_f
     done, out = shell["register"]("--version", "2", typed=[])
     assert done == 0 and "left out without asking: 1 file that you were not asked about" in out
     assert "third_party/glue.c" in out and "not_told" not in json.loads(shell["answers"].read_text())
-    done, out = shell["register"]("--version", "3", typed=[])
-    assert done == 0 and "glue.c" not in out                      # it is no longer new
+    # after that it is no longer new, and each release goes on naming it in a line, as it can be the owner's own
+    later = "\n  1 file that you were never asked about, as it came later to what you had said is not yours: " \
+            "third_party/glue.c\n"
+    assert later not in out
+    for version in "34":
+        done, out = shell["register"]("--version", version, typed=[])
+        assert done == 0 and "that you were not asked about" not in out and later in out
 
 
 def test_what_is_not_theirs_stays_so_and_is_shown_once_it_names_nobody_but_them(shell, registry):
@@ -4239,7 +4244,8 @@ def test_where_nobody_is_there_the_files_from_elsewhere_are_shown_too(shell, reg
     answer(shell, rest="mine")
     done, out = shell["register"]()
     assert done == 0 and "third_party/glue.c" in out and "src/util.py: Copied from https://x.example/util.py" in out
-    assert "glue.c" not in shell["register"]("--version", "2")[1]
+    out = shell["register"]("--version", "2")[1]
+    assert "that you were not asked about" not in out and "that you were never asked about, as it came later" in out
 
 
 # ---------------------------------------------------------------- after the review of what that tester led to

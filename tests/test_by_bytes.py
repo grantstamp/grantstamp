@@ -1060,6 +1060,85 @@ def test_a_folder_that_is_renamed_is_one_question_about_what_came_there_unasked(
     assert (line.kind, line.what, len(line.at)) == ("folder", "vendored/kit", 6) and claimed(rep) == SRC
 
 
+# ---------------------------------------------------------------- a new library on a shelf that is not the owner's
+def shelf(tmp_path, *more):
+    """Two add-ons of others, refused with one answer."""
+    (tmp_path / "answers.json").unlink(missing_ok=True)
+    two = [entry(f"addons/{d}/{n}.gd", who) for d, who in (("talk", "Bo Chen"), ("cam", "Ann Bolt")) for n in "ab"]
+    rep, _ = release([*two, *OWN, *more], tmp_path, {"addons": NOT_MINE})
+    assert claimed(rep) == SRC and rep.open == []
+    return two
+
+
+@pytest.mark.parametrize("said", [MINE, NOT_MINE])
+def test_a_new_folder_on_a_shelf_that_was_refused_is_asked_about_once(tmp_path, said):
+    """An owner had said "not mine" of a folder with two add-ons of others, and put one of their own beside them. It was
+    left out without a question, and from the next release on without a word."""
+    two = shelf(tmp_path)
+    moon = [entry(f"addons/moon/{n}.gd") for n in "ab"]
+    for _ in range(2):   # until somebody answers
+        rep, _ = job([*two, *moon, *OWN], tmp_path)
+        assert asked(rep) == [["addons/moon/a.gd", "addons/moon/b.gd"]] and claimed(rep) == SRC
+        [line] = rep.open
+        assert R.describe(rep, line)[0] == "addons/moon/ (2 files)"
+        assert says(rep)[0] == "They lie in addons with files that you said are not yours."
+    write(tmp_path, lambda doc: [q.update(answer=said) for q in doc["questions"] if not q["answer"]])
+    ours = {*SRC, *(paths(rep, line.at) if said == MINE else ())}
+    for _ in range(2):
+        rep, _ = job([*two, *moon, *OWN], tmp_path)
+        assert rep.open == [] and {*claimed(rep)} == ours
+    if said == NOT_MINE:   # and what comes to that one later is covered, as in the others
+        more = [entry("addons/moon/c.gd"), entry("addons/talk/c.gd"), entry("addons/talk/in/d.gd")]
+        rep, _ = job([*two, *moon, *more, *OWN], tmp_path)
+        assert rep.open == [] and claimed(rep) == SRC and len(rep.never) == 3
+
+
+def test_a_new_folder_in_a_refused_library_is_part_of_that(tmp_path):
+    """A library has files of its own beside its folders. Its next version can bring another folder."""
+    lib = [entry("game/zlib/zlib.h", "Mark Adler"), entry("game/zlib/src/a.c", "Mark Adler")]
+    release([*lib, *OWN], tmp_path, {"game/zlib": NOT_MINE})
+    rep, _ = job([*lib, entry("game/zlib/contrib/x.c"), *OWN], tmp_path)
+    assert rep.open == [] and claimed(rep) == SRC and paths(rep, rep.follow) == ["game/zlib/contrib/x.c"]
+
+
+def test_a_new_file_that_names_the_owner_alone_does_not_go_with_a_refused_library(tmp_path):
+    """As a patch of theirs does. Where they refused files that name them there, it goes with those."""
+    you = "Moon Harbor Games"
+    for before, open_ in ((["Mark Adler"], True), (["Mark Adler", you], False)):
+        (tmp_path / "answers.json").unlink(missing_ok=True)
+        lib = [entry("third_party/zlib/zlib.h", *before), entry("third_party/zlib/b.c", "Mark Adler")]
+        a = R.Answers.load(tmp_path / "answers.json")
+        a.known = [you]
+        rep = R.make([*lib, *OWN], a.ours)
+        a.apply(rep)
+        for x in rep.lines:
+            x.answer = NOT_MINE
+        rep.lines += a.more(rep)
+        a.keep(rep)
+        a.save()
+        rep, _ = job([*lib, entry("third_party/zlib/moon.c", you), *OWN], tmp_path, known=[you])
+        assert asked(rep) == ([["third_party/zlib/moon.c"]] if open_ else []) and claimed(rep) == SRC
+
+
+def test_what_got_no_yes_gets_none_at_the_place_of_a_kept_file(tmp_path):
+    """A new file was shown at the last question, and the owner did not say yes. Then the same bytes lay where a file
+    lies that they keep. A build job signed for them as for its next version, and did not name them."""
+    kept, new = entry("src/tool.c", "Bo Chen"), entry("src/found.c")
+    looked([kept, *OWN], tmp_path, ["", "y", "m"])
+    rep, a, _ = terminal([kept, new, *OWN], tmp_path, [])
+    a.path = tmp_path / "answers.json"
+    assert a.ask_later(rep, R.settled(rep).ours)   # they press Enter, which is no yes
+    a.keep(rep)
+    a.save()
+    assert asked(job([kept, new, *OWN], tmp_path, looks=True)[0]) == [["src/found.c"]]
+    for _ in range(2):
+        rep, _ = job([at("src/tool.c", new), *OWN], tmp_path, looks=True)
+        assert asked(rep) == [["src/tool.c"]] and claimed(rep) == SRC
+    write(tmp_path, lambda doc: [q.update(answer=MINE) for q in doc["questions"] if not q["answer"]])
+    rep, _ = job([at("src/tool.c", new), *OWN], tmp_path, looks=True)
+    assert rep.open == [] and {*claimed(rep)} == {*SRC, "src/tool.c"}
+
+
 def test_a_package_that_names_the_owner_can_hold_others_files():
     """A copy of a library can name anybody, also the one who packed it."""
     e = entry("six-1.0.whl!/six.py", "Moon Harbor", "Bo Chen")

@@ -749,12 +749,18 @@ def followed(report: Report, answers: Answers) -> str:
 def left_out(report: Report, answers: Answers) -> list[str]:
     """What carries no claim though nobody was asked about it, in words."""
     out = [x for x in (followed(report, answers),) if x]
+    # at each release, as one of these can be the owner's own
+    later = sorted((report.never & set(settled(report).theirs)) - set(report.follow) - report.told - report.tied.keys())
+    if later:
+        one = len(later) == 1
+        out.append(f"{count(len(later))} that you were never asked about, as {'it' if one else 'they'} came later to "
+                   f"what you had said is not yours: {_named(report, later)}")
     waits = [i for x in report.lines if x.before and x.answer == NOT_SURE for i in x.at]
     if waits:
         out.append(f"{count(len(waits))} that you were not sure about: {_named(report, waits)}")
     ours = Ours(answers.ours)
-    named = [i for x in report.lines if x.before and x.answer == NOT_MINE for i in x.at
-             if (who := (report.files[i].get("local") or {}).get("names")) and all(n in ours for n in who)]
+    named = [i for x in report.lines if x.before and x.answer == NOT_MINE for i in x.at if i not in report.never
+             and (who := (report.files[i].get("local") or {}).get("names")) and all(n in ours for n in who)]
     if named:
         out.append(f"{count(len(named))} that you said {'is' if len(named) == 1 else 'are'} not yours, though "
                    f"{'it names' if len(named) == 1 else 'they name'} no copyright holder but you now: "

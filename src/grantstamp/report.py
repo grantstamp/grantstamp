@@ -1668,9 +1668,19 @@ class Answers:
         for i in (*next_build, *as_a_build):   # nor does the next build of such a map
             report.tied.pop(i, None)
 
+        # what the owner spoke of in each folder that they refused, by its path from there, and whether that named them
+        said_in = {d: {p[len(d) + 1:]: YOU_TOO in words for x in self.kept for p, (_, words) in x.files.items()
+                       if p.startswith(d + "/") and NEVER not in words and not x.is_rest}
+                   for kind, d in theirs if kind == "folder"}
+        shelf = {d for d, some in said_in.items() if any("/" in p for p in some) and (
+            all("/" in p for p in some) or any(_local(e).get("place") == d for e in files))}
+        came: dict[int, tuple[str, str]] = {}   # what lies in a new folder there, by its place: that one and the shelf
+
         def covered(i: int) -> Kept | None:
             """The "not mine" for its folder, or for all that name whom it names, that covers a file. One for a folder
-            ends at a folder in it that the owner kept, and one for a name where the owner kept a file with it."""
+            ends at a folder in it that the owner kept, and one for a name where the owner kept a file with it. A folder
+            with several libraries is a shelf. A new one on it can be the owner's own, so it is asked about once. So is
+            a file there that names nobody but them."""
             e = files[i]
             why = why_of(e, ours, packages)
             alone = not why and _names_ours(e, ours)   # it names the owner, and nothing points elsewhere
@@ -1678,7 +1688,13 @@ class Answers:
                 return x
             for d in reversed(inside[i]):   # the nearest one
                 if x := theirs.get(("folder", d)):
-                    return None if alone else x
+                    new = e["path"][len(d) + 1:].partition("/")
+                    if d in shelf and new[1] and "!" not in new[0] and i not in report.was_mine and not alone \
+                            and not any(p.startswith(new[0] + "/") for p in said_in[d]):
+                        came[i] = f"{d}/{new[0]}", d
+                        return None
+                    names_them = _names_ours(e, ours) and all(k != "names" for k, _ in why)
+                    return None if alone or names_them and not any(said_in[d].values()) else x
                 if ("folder", d) in mine:
                     break
             for kind in NAMED:
@@ -1809,7 +1825,7 @@ class Answers:
                 if not is_own_part(i):
                     host = settle(i)
                     if host is None:
-                        rest += [i] * (i not in turned)
+                        rest += [i] * (i not in turned and i not in came)
                     else:
                         hosts[host.answer or "", id(host)] += 1
             made = [i for i in rest if i in report.tied]   # what a tool made is in a question only with its file
@@ -1850,7 +1866,7 @@ class Answers:
         small: dict[str, list[int]] = defaultdict(list)   # too small to be asked about, by what left them out before
         for i, e in enumerate(files):
             if i in lined or i in aside or i in report.wraps or is_own_part(i) or settle(i) is not None \
-                    or i in turned:
+                    or i in turned or i in came:
                 continue
             x, p = earlier(i) or (None, "")
             if x is None and by_path.get(e["path"], done_).answer != MINE:   # its name is the owner's now
@@ -1896,6 +1912,11 @@ class Answers:
         for what, at in back.items():
             report.since.update({i: ("before", report.was_mine[i]) for i in at})
             out.append(_line(report, ours, "before", what, sorted(at)))
+        for what, d in sorted(set(came.values())):
+            at = sorted(i for i, (s, _) in came.items() if s == what)
+            if any(map(report.asks, at)):
+                report.since.update({i: ("beside", d) for i in at})
+                out.append(_line(report, ours, "folder", what, at, wide=True))
         report.since.update({**turned, **{i: ("build", as_a_build[i]) for i in builds}})
         for kind in ("kept", "before", "refused"):
             out += by_reason(report, sorted(i for i, why in turned.items() if why[0] == kind))
@@ -2082,6 +2103,7 @@ class Answers:
         seen = {x for d, some in self.looked.items() for n, x in some.items() if there.get((d, n)) != x}
         claimed = list(claimed)
         shown = self._shown(report, claimed) if copies else ()
+        said -= {i for i in shown if i in report.older}   # theirs by its place alone, and they gave no yes to its bytes
         return [i for i in claimed if i not in said and not _names_ours(e := report.files[i], report.ours) and (
             i in shown or e["sha256"][:BYTES] not in seen
             and _called(e["path"]) not in self.looked.get(_folder(e["path"]), {}))]
