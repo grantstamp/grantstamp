@@ -1619,7 +1619,8 @@ class Store:
     def _held(self, owners: str = "TRUE", params: Sequence[Any] = ()) -> dict[bool, int]:
         """What the live stamps of some owners hold, in features, by whether the owner proved a domain that counts: the
         features of the layers and of owners' procedures, and what their files, their images' hashes and the stamps
-        themselves count as. ``owners``: a condition on owner_id."""
+        themselves count as. A withdrawn stamp keeps which files it let go of, so those count too, as in a live one
+        (0.7.10, the last look). ``owners``: a condition on owner_id."""
         proved = f"owner_id IN (SELECT owner_id FROM domains WHERE {self._COUNTS}) AS proved"
         out = {True: 0, False: 0}
         own = 0
@@ -1628,8 +1629,9 @@ class Store:
                                f"{FEATURE_SUM} FROM files WHERE {owners} GROUP BY 1", params):
             out[bool(r["proved"])] += int(r["n"]) + FILE_FEATURES * int(r["files"]) + IMAGE_FEATURES * int(r["images"])
             own += int(r["own"])
-        for r in self.db.query(f"SELECT {proved}, COUNT(*) AS n, COALESCE(SUM(shipped), 0) + COALESCE(SUM(disclaimed), "
-                               f"0) AS listed FROM stamps WHERE status != 'withdrawn' AND {owners} GROUP BY 1", params):
+        n, shipped = (f"COALESCE(SUM(CASE WHEN status != 'withdrawn' THEN {x} ELSE 0 END), 0)" for x in (1, "shipped"))
+        for r in self.db.query(f"SELECT {proved}, {n} AS n, {shipped} + COALESCE(SUM(disclaimed), 0) AS listed "
+                               f"FROM stamps WHERE {owners} GROUP BY 1", params):
             out[bool(r["proved"])] += STAMP_FEATURES * int(r["n"]) + FILE_FEATURES * int(r["listed"])
         if own and self.db.dialect == "postgres":   # each of a file's procedures: its rate, and how many features
             for r in self.db.query(f"SELECT {proved}, SUM((r.value ->> 1)::bigint) AS n FROM files, "
@@ -1665,7 +1667,8 @@ class Store:
             self._unlist(sid)
             # and what could tell which files the owner's statements are about, as somebody who guesses them could
             self.db.execute("UPDATE disclaimers SET salt = '' WHERE stamp_id = ?", (sid,))
-            self.db.execute("UPDATE stamps SET shipped = NULL WHERE id = ?", (sid,))   # nor does it count (_held)
+            self.db.execute("UPDATE stamps SET shipped = NULL WHERE id = ?", (sid,))   # nor does it count, but what
+            # the stamp let go of stays, and does (_unlist, _held)
             self.db.execute(f"DELETE FROM questions WHERE owner_id = (SELECT owner_id FROM stamps WHERE id = ?) AND "
                             f"{_CLAIMS_NO_MORE}", (sid,))
             self.db.execute("DELETE FROM upload_commits WHERE stamp_id = ?", (sid,))   # the seeds open nothing now

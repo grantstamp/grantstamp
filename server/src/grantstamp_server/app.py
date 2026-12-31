@@ -2459,8 +2459,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 "error": "fair-use limit reached",
                 "usage": {"stamps": use["stamps"], "features": use["features"]}, "this_upload": {"features": new},
                 "limits": {"stamps": max_stamps, "features": max_feats},
-                "counted": f"a file as {FILE_FEATURES} features, also one that is shipped and not claimed, an image's "
-                           f"hash as {IMAGE_FEATURES} more, and a stamp as {STAMP_FEATURES}", "hint": hint,
+                "counted": f"a file as {FILE_FEATURES} features, also one that is shipped and not claimed, or that a "
+                           "stamp let go of, also a withdrawn one. An image's hash counts as "
+                           f"{IMAGE_FEATURES} more, and a stamp as {STAMP_FEATURES}", "hint": hint,
             })
         if not new or not (s.quota_features_total or s.quota_features_unverified_total):
             return

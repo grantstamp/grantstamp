@@ -1144,3 +1144,28 @@ def test_each_stamp_of_an_audit_waits_a_minute_before_others_are_said_to_see_som
     monkeypatch.setattr(c, "_request", request)
     res = c.audit([wrong, later], witness=None, check_dns=False)
     assert res["stamps"][0]["problems"] and res["stamps"][1]["problems"] == [] and waits == [5.0, 60.0, 60.0]
+
+
+def test_what_a_withdrawn_stamp_let_go_of_counts_toward_the_owners_room(registry):
+    """A withdrawal keeps which files the stamp let go of, and nothing counted them (0.7.10, the last look)."""
+    c, store, s = own(registry), registry["app"].state.store, registry["settings"]
+    s.quota_features_unverified = s.quota_features_unverified_total = s.quota_features_total = 0
+
+    def cycle():
+        sid = stamped(c, 1, 2, 3)
+        held = store.owner_usage(c.oid)["features"]
+        c.disclaim(sid, [sha(1), sha(2)])
+        c.withdraw(sid)
+        return held
+    empty = store.owner_usage(c.oid)["features"]
+    first = cycle() - empty
+    kept = store.owner_usage(c.oid)["features"] - empty
+    assert kept == 2 * store_module.FILE_FEATURES
+    s.quota_features_unverified = empty + first + 2 * kept   # room for two more
+    done = 1
+    with pytest.raises(RegistryError) as exc:
+        for _ in range(10):
+            cycle()
+            done += 1
+    assert done == 3 and exc.value.status == 403 and "also a withdrawn one" in str(exc.value.detail)
+    assert store.db.one("SELECT COUNT(*) AS n FROM shipped")["n"] == 3 * 2

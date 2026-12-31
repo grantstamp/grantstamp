@@ -616,12 +616,6 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
               if sid in changed or private_subject(sid) in changed or (r["stamp"].get("owner") or {}).get("id") in changed}
     wanted |= {s for s in changed if s.startswith("stamp_")}   # new or newly listed; unlisted ones are skipped below
     wanted = {s for s in wanted | refetch if STAMP_ID.match(s)}
-    shown_wrong: list[str] = []   # right past caches only: what everybody reads is looked at again after a minute
-
-    def problems_of(rec: dict[str, Any] | None, sid: str) -> list[str]:
-        if rec is not None and not (_shaped(rec) and rec["stamp"].get("listed") is False):
-            return _problems(audit_record, sid, rec, entries)   # one now unlisted is dropped below, unchecked
-        return []
     for sid in sorted(wanted):
         for fresh_one in (False, True):
             try:
@@ -629,10 +623,10 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
             except ValueError as exc:   # a copy that does not read: no copy, as for one that does not check
                 rec, why = None, [f"the record cannot be read: {exc}"[:300]]
             else:
-                why = problems_of(rec, sid)
+                why = []
+            if rec is not None and not (_shaped(rec) and rec["stamp"].get("listed") is False):
+                why = _problems(audit_record, sid, rec, entries)   # one now unlisted is dropped below, unchecked
             if not why or not registry:   # else a cache can have an older one, or it changed between the reads (0.7.10)
-                if fresh_one and not why:
-                    shown_wrong.append(sid)
                 break
         if why:
             report["problems"].append(f"{sid}: " + ". ".join(why))
@@ -650,17 +644,6 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
         _write_atomic(rec_dir / f"{sid}.json", json.dumps(rec, sort_keys=True).encode())
         held[sid] = rec
         report["records_updated"] += 1
-    if shown_wrong:   # as an audit does it, so that a registry cannot show the truth only to who asks past caches
-        from .client import HIDDEN, READ_AGAIN
-
-        _pause(READ_AGAIN[-1])
-        for sid in shown_wrong:
-            try:
-                wrong = problems_of(_fetch_record(source, registry, sid), sid)
-            except ValueError as exc:
-                wrong = [f"the record cannot be read: {exc}"[:300]]
-            if wrong:
-                report["problems"].append(f"{sid}: " + ". ".join([*wrong, HIDDEN]))
     report["records"] = len(held)
     index_doc = {"origin": cp.origin, "size": cp.size, "updated": int(time.time()),
                  "stamps": sorted((summary(r) for r in held.values()), key=lambda x: -(x["created"] or 0))}
@@ -886,9 +869,6 @@ def _payloads_from_registry(registry: str, lacking: dict[int, tuple[str, str]],
                     found[s] = b["payload"]
             after = max(seqs)
     return found
-
-
-_pause = time.sleep   # tests take it away
 
 
 def _fetch_record(source: Source, registry: str | None, sid: str, fresh: bool = False) -> dict[str, Any] | None:

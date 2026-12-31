@@ -9,7 +9,7 @@ import pytest
 
 from conftest import make_client
 from grantstamp import claims, letgo, mirror, report as R
-from grantstamp.client import HIDDEN, Client, RegistryError
+from grantstamp.client import Client, RegistryError
 from grantstamp.crypto import generate_key, public_jwk, thumbprint
 from grantstamp.fingerprint import REF_CAP, Options, fingerprint
 from grantstamp.fingerprint.bundle import entry_from_bytes
@@ -218,22 +218,24 @@ def test_an_audit_takes_no_statement_without_a_number_of_files(registry, monkeyp
                for p in problems(c, sid)), problems(c, sid)
 
 
-@pytest.mark.parametrize("cache", ["for a minute", "for good"])
-def test_a_mirror_keeps_a_stamp_whose_record_came_from_a_cache_at_first(registry, tmp_path, monkeypatch, cache):
-    """The first answer is from before a statement. A mirror that looked once dropped the stamp. Then it took what it
-    read past caches, and said nothing of what everybody else was shown. That has to be right too, once a cache can
-    have no copy from before (0.7.10, the last look)."""
+@pytest.mark.parametrize("change", ["a statement", "a token"])
+def test_a_mirror_keeps_a_stamp_whose_record_came_from_a_cache_at_first(registry, tmp_path, change):
+    """The first answer is from before a statement. A mirror that looked once dropped the stamp. An entry about its
+    owner that changes no page of the stamp stays in a cache for an hour, and no registry is blamed for that (0.7.10,
+    the last look). Whether everybody is shown the same is for an audit to say."""
     c = own(registry)
     sid = stamped(c, 1, 2, 3)
     old = c.proof(sid)
-    c.disclaim(sid, [sha(2)])
-    src, real, seen, paused = source(registry), registry["http"], [], []
-    monkeypatch.setattr(mirror, "_pause", paused.append)
-    monkeypatch.setattr("grantstamp.client.READ_AGAIN", (0.0, 5.0, 60.0))
+    if change == "a statement":
+        c.disclaim(sid, [sha(2)])
+    else:
+        c.revoke("some")
+        assert len(c.proof(sid)["owner_log"]) == len(old["owner_log"]) + 1
+    src, real, seen = source(registry), registry["http"], []
 
     def answer(request):
         path = request.url.raw_path.decode()
-        if path == f"/v1/stamps/{sid}/proof" and (cache == "for good" or not paused):
+        if path == f"/v1/stamps/{sid}/proof":
             seen.append(path)
             return httpx.Response(200, json=old)
         got = real.request(request.method, path, content=request.content)
@@ -242,11 +244,7 @@ def test_a_mirror_keeps_a_stamp_whose_record_came_from_a_cache_at_first(registry
     src.http = httpx.Client(transport=httpx.MockTransport(answer))
     rep = mirror.pull(src, tmp_path / "mirror", policy_of(registry), registry="http://testserver",
                       audit_record=mirror.record_problems)
-    assert seen and paused == [60.0] and rep["records"] == 1
-    if cache == "for good":   # it shows the statement only to who asks past caches
-        assert len(rep["problems"]) == 1 and rep["problems"][0].startswith(sid) and HIDDEN in rep["problems"][0]
-    else:
-        assert rep["problems"] == []
+    assert seen and rep["problems"] == [] and rep["records"] == 1
 
 
 def test_a_stamp_moves_with_so_many_statements_at_most(monkeypatch):
