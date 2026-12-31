@@ -759,7 +759,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         """A short page from the registry, whose links lead to the website when there is one."""
         return notice_page(title, text, s.site_url)
     features = [f for f in FEATURES if (f != "terms" or s.terms_version) and (f != "check-map" or s.map_enabled)
-                and (f != "arbiter-decisions" or arbiters)]
+                and (f != "arbiter-decisions" or arbiters) and (f != "disclaim" or s.letting_go)]
     app.state.settings = s
     app.state.sweep = lambda: sweep()  # lapses, retention and webhook delivery. API and log requests also run
     # it, at most once a minute.
@@ -1079,7 +1079,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             step(lambda: cached("trim", 3600, lambda: store.trim_checks(events, told)), "the end of old events")
         # what an older registry took back into a stamp that had let go of it, as during a deploy (0.7.10)
         step(lambda: cached("closed", 600, store.close_again), "the files that owners let go of")
-        step(lambda: cached("lists", 3600, store.renew_lists), "the lists, and the questions to owners")
+        if s.letting_go:
+            step(lambda: cached("lists", 3600, store.renew_lists), "the lists, and the questions to owners")
         step(sender.sweep, "the alerts")
         if tree.policy.witness_urls:  # new checkpoints go to the witnesses, off the request path
             background(tree.push, "the push to the witnesses")
@@ -2393,9 +2394,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         every = {i: str(e["sha256"]).lower() for i, e in enumerate(files) if i not in third
                  and (e.get("signed_reported") or {}).get("key") not in keys}
         at = {i: sha for i, sha in every.items() if int(files[i].get("size", 0)) >= MIN_EXACT_BYTES}
-        n, before = store.listed_elsewhere(oid, at.values()), store.disowned(oid, every.values())
+        on = s.letting_go   # when it is off, only what a stamp let go of while it was on is said (0.7.10)
+        n, before = store.listed_elsewhere(oid, at.values()) if on else {}, store.disowned(oid, every.values())
         return {"listed_by_others": {i: n[sha] for i, sha in at.items() if sha in n},
-                "listed_before": [i for i, sha in at.items() if before.get(sha) == 0],
+                "listed_before": [i for i, sha in at.items() if on and before.get(sha) == 0],
                 "let_go_before": {i: before[sha] for i, sha in every.items() if before.get(sha)},
                 **({"held_by_case": sorted(held)} if held else {})}
 
@@ -2414,6 +2416,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         (listed_already). The client that sent them says whether it shows that to its owner. An older client shows
         nothing, so its owner hears of them by an alert. Other owners hear of this stamp's lists with the next week
         (Store.renew_lists, 0.7.10)."""
+        if not s.letting_go:
+            return
         when = now() if data.get("listed_shown") is True else 0
         store.mark_asked({(oid, str(files[i]["sha256"]).lower()): when for i in said["listed_by_others"]})
         store.still_claimed(sid, oid, not_theirs)
@@ -3317,6 +3321,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if [portable.token_digest(x["claim"]) for x in got["disclaimers"]] != (now_stamp.get("disclaimers") or []):
             raise HTTPException(400, "the export does not hold all that the owner signed about files that the stamp "
                                      "let go of")
+        if got["disclaimers"] and not s.letting_go:
+            raise HTTPException(409, "this stamp let go of files, and this registry does not let one do that yet. It "
+                                     "can move here once it does")
         try:
             if digest_json(item.get("policy")) != now_stamp.get("policy"):
                 raise PolicyError("the stamp's policy differs from the one its registry holds now")
@@ -4116,11 +4123,17 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     async def disclaim(sid: str, request: Request):
         """The owner lets go of files of a stamp that are not theirs after all, with a signed claim (0.7.10)."""
         check_id(sid)
+        offers_letting_go()
         body = await request.body()
         p = await principal(request, body)
         await in_thread(own_stamp, p, sid)
         ratelimit(request, p, cls="change")
         return await in_turn(request, p, lambda: disclaim_now(p, sid, parse_json(body)))
+
+    def offers_letting_go() -> None:
+        if not s.letting_go:
+            raise HTTPException(404, "this registry does not let a stamp let go of single files. Withdraw the stamp to "
+                                     "take it back as a whole")
 
     def hashes(value: Any, most: int, what: str) -> list[str]:
         """Different SHA-256 hashes that a caller sent."""
@@ -4204,6 +4217,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         """The files that an owner claims and others list as shipped and not theirs, for the owner alone. It names no
         other owner, only how many there were when the week began (0.7.10). ``stamp``: of that stamp alone. ``next``,
         where there can be more: what to ask for as ``after``."""
+        offers_letting_go()
         p = await principal(request, await request.body())
         oid = await in_thread(require_owner, p)
         if stamp is not None:
@@ -4216,6 +4230,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     async def claiming(request: Request):
         """Which live stamps of an owner claim these files, for the owner alone (0.7.10). ``next``, where there can be
         more: a file and a stamp, to send as ``after``."""
+        offers_letting_go()
         body = await request.body()
         p = await principal(request, body)
         oid = await in_thread(require_owner, p)

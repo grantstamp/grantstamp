@@ -379,7 +379,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 </tr>
 <tr>
 <td>free the space a junk stamp took</td>
-<td><code>grantstamp admin --db ... purge-stamp stamp_... --note "..."</code> (suspends it and deletes its fingerprints)</td>
+<td><code>grantstamp admin --db ... purge-stamp stamp_... --note "..."</code> (suspends it and deletes its fingerprints<br>a stamp that its owner withdrew stays withdrawn, and gives back what it still takes)</td>
 </tr>
 <tr>
 <td>stats</td>
@@ -532,6 +532,11 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <td><code>GRANTSTAMP_APPEAL_DAYS</code></td>
 <td>30</td>
 <td>Days the side that lost has to appeal a decision.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_LETTING_GO</code></td>
+<td><code>0</code></td>
+<td>Set to <code>1</code> to let owners take single files out of a stamp for good. Owners are then also asked about files that others ship and say are not theirs (<a href="owners.html#letting-go-of-a-file">Letting go of a file</a>). It is off until the project has checked every case of it. What owners signed while it was on still holds when you turn it off. Say in your privacy notice what it keeps (0.7.10).</td>
 </tr>
 <tr>
 <td><code>GRANTSTAMP_PEERS</code></td>

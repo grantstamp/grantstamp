@@ -1,19 +1,29 @@
 """The everyday stories that have to end right before a release goes out (0.7.10), one test for each, with the real
 commands. What an owner does is typed at a terminal. A build job has nobody to ask. Other tests hold to single rules.
-These hold to what an owner sees, so whatever keeps the answers can be built anew behind them."""
+These hold to what an owner sees, so whatever keeps the answers can be built anew behind them. Each has to end right at
+a registry as it is released, and at one whose operator turned letting go of single files on."""
 
 import json
 import shutil
 
+import pytest
+
 import test_report
+from conftest import restart
 from test_answers import listing
 from test_disclaim import a_week_passes, at_terminal, lister
 from test_last_word import put
 from test_report import MINE, NOT_MINE, THEIRS, code, last_stamp, make_client
 
 shell = test_report.shell   # a terminal and a project: three files of the owner's, shade.py, third_party/ and a known DLL
+TURNED_ON = pytest.mark.parametrize("registry", [True], ids=["letting go"], indirect=True)
 OURS = ["src/c.py", "src/main.py", "src/util.py"]
 BO, ANN = "# Copyright (c) 2020 Bo Chen\n", "# Copyright (c) 2019 Ann Bolt\n"
+
+
+@pytest.fixture(params=[False, True], ids=["as released", "letting go"])
+def registry(registry, request):
+    return restart(registry, letting_go=request.param)
 
 
 def first(shell):
@@ -151,6 +161,7 @@ def test_11_a_build_job_on_another_computer_comes_to_the_same(shell, registry, t
     assert done == 0 and listing(shell) == OURS, out
 
 
+@TURNED_ON
 def test_12_an_earlier_stamp_lets_go_of_what_the_owner_says_is_not_theirs(shell, registry):
     first(shell)
     earlier, c = shell["last"][-1], make_client(registry)
@@ -163,6 +174,7 @@ def test_12_an_earlier_stamp_lets_go_of_what_the_owner_says_is_not_theirs(shell,
     assert job(shell, "3")[0] and listing(shell) == ["src/c.py", "src/main.py"]
 
 
+@TURNED_ON
 def test_13_what_another_owner_says_is_a_question_and_takes_nothing(shell, registry):
     first(shell)
     sid, c = shell["last"][-1], make_client(registry)

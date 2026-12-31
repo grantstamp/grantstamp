@@ -91,7 +91,7 @@ def test_a_file_that_is_let_go_of_claims_nothing_and_the_others_stay(registry):
     assert kept == {"id", "stamp_id", "owner_id", "path", "size", "kind", "sha256", "commit_seq",
                     "third_party"} and row["third_party"] == 2
     assert store.db.one("SELECT COUNT(*) AS n FROM feats WHERE file_id = ?", (row["id"],))["n"] == 0
-    assert features and c.room()["features"]["used"] == room - features + 5   # its place in the list
+    assert features and c.room()["features"]["used"] == room - features   # and it counts as one file, as before
     # others can register it now, and nobody finds it by its hash
     prefix = sha(2)[:5]
     assert sha(2)[5:] not in registry["http"].get(f"/v1/range/{prefix}").json()["suffixes"]
@@ -362,20 +362,14 @@ def test_no_other_way_leads_back_into_the_stamp(registry):
         with pytest.raises(RegistryError) as e:
             add(c, sid, made(8), odd)
         assert e.value.status == 409 and "you let go of 1 of these files" in e.value.detail
-    # the operator deleted what the registry held of it, but for which files the stamp let go of (0.7.10, the last
-    # look), and set the stamp free again
+    # the operator deleted what the registry held of it, also which files these were, and set the stamp free again
     admin.purge_stamp(store, sid, "to free the space")
     admin.set_stamp_status(store, sid, "active")
-    with pytest.raises(RegistryError) as e:
-        add(c, sid, made(2))
-    assert e.value.status == 409 and "you let go of 1 of these files" in e.value.detail
-    add(c, sid, made(1))
-    assert found(registry, 2) == {} and list(found(registry, 1)) == [sid] and c.stamp(sid)["disclaimed"] == 1
-    # where the registry no longer knows them, as after a registry from before 0.7.10 deleted them, it takes nothing
-    store.db.execute("DELETE FROM shipped WHERE stamp_id = ?", (sid,))
-    with pytest.raises(RegistryError) as e:
-        add(c, sid, made(3))
-    assert e.value.status == 409 and "no longer holds which ones" in e.value.detail
+    for f in (made(2), made(1)):
+        with pytest.raises(RegistryError) as e:
+            add(c, sid, f)
+        assert e.value.status == 409 and "no longer holds which ones" in e.value.detail
+    assert found(registry, 2) == {} and c.stamp(sid)["disclaimed"] == 1
     # one that let go of nothing takes them, as before
     plain = stamped(c, 5)
     admin.purge_stamp(store, plain, "to free the space")
@@ -1165,12 +1159,14 @@ def test_files_are_named_by_a_path_a_pattern_a_hash_or_a_file(shell, registry, t
     assert done == "stamp_0000000000000000 is no stamp of yours here that claims anything"
 
 
-def test_a_registry_from_before_cannot(shell, registry, monkeypatch):
+def test_a_registry_without_it_cannot(shell, registry, monkeypatch):
+    """One from before 0.7.10, and one whose operator has not turned it on (test_let_go_off.py)."""
     assert shell["register"](typed=THEIRS)[0] == 0
     real = Client.supports
     monkeypatch.setattr(Client, "supports", lambda self, f: f != "disclaim" and real(self, f))
     done, out = shell["run"]("disclaim")
-    assert done.startswith("this registry runs a version before 0.7.10")
+    assert done == ("a stamp at this registry cannot let go of single files. `grantstamp withdraw <stamp>` takes a "
+                    "whole stamp back")
     # and a registration tells of earlier stamps as before
     done, out = shell["register"]("--version", "2", typed=["src/util.py"])
     assert done == 0 and "`grantstamp withdraw <stamp>` takes a whole stamp back, with all of its files:" in out

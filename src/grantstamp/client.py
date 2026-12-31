@@ -46,7 +46,7 @@ UNSHOWN = "the log records that the stamp let go of files, and the owner's state
 UPLOADS_ONCE = "uploads-once"
 SHIPPED = "shipped-files"   # lists files that the owner ships and does not claim, from 0.7.9
 ROOM = "room"               # says how much more an owner can register, from 0.7.9
-DISCLAIM = "disclaim"       # lets an owner let go of files of a stamp, and asks about them, from 0.7.10
+DISCLAIM = "disclaim"       # lets an owner let go of files of a stamp, and asks about them. From 0.7.10, once turned on
 SALTED = "salted-uploads"   # reads the salt of an upload, which the digests in its claim cover, from 0.7.10
 
 
@@ -586,7 +586,7 @@ class Client:
                     res = {**shown, "problems": [*shown["problems"], HIDDEN]}
             if not left:
                 pauses = pauses[:1]   # no copy from before is left by now, for the other stamps either
-            if UNSHOWN in res["problems"] and not self.supports(DISCLAIM):
+            if UNSHOWN in res["problems"] and not self.supports(SALTED):
                 res["problems"][res["problems"].index(UNSHOWN)] += \
                     ". The registry runs a version from before 0.7.10 now, which shows none"
             report["stamps"].append(res)

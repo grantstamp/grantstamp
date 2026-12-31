@@ -183,6 +183,9 @@ class Settings:
     cloudflare_zone: str = ""
     cloudflare_purge_token: str = ""
     cloudflare_hosts: str = ""   # the names the cache serves the registry under. Empty = the public URL's host
+    # Whether an owner can let go of single files of a stamp, and is asked about those that other owners list as not
+    # theirs. Built in 0.7.10, and off until it is checked in full. What a stamp let go of while it was on stays so.
+    letting_go: bool = False
 
     def __post_init__(self) -> None:
         for name, most in LIMITS.items():
@@ -273,6 +276,7 @@ class Settings:
             cloudflare_zone=env("CLOUDFLARE_ZONE") or "",
             cloudflare_purge_token=env("CLOUDFLARE_PURGE_TOKEN") or "",
             cloudflare_hosts=env("CLOUDFLARE_HOSTS") or "",
+            letting_go=env("LETTING_GO", "0") == "1",
         )
         for k in list(s.limits):
             s.limits[k] = _int(f"LIMIT_{k.upper()}", s.limits[k])

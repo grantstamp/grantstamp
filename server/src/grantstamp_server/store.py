@@ -1619,8 +1619,9 @@ class Store:
     def _held(self, owners: str = "TRUE", params: Sequence[Any] = ()) -> dict[bool, int]:
         """What the live stamps of some owners hold, in features, by whether the owner proved a domain that counts: the
         features of the layers and of owners' procedures, and what their files, their images' hashes and the stamps
-        themselves count as. A withdrawn stamp keeps which files it let go of, so those count too, as in a live one
-        (0.7.10, the last look). ``owners``: a condition on owner_id."""
+        themselves count as. A file that a stamp let go of counts as one still, and no more than that, so that no
+        statement takes room. A withdrawn stamp keeps which files those were, unless its files were purged, so they
+        count there too (0.7.10, the last look). ``owners``: a condition on owner_id."""
         proved = f"owner_id IN (SELECT owner_id FROM domains WHERE {self._COUNTS}) AS proved"
         out = {True: 0, False: 0}
         own = 0
@@ -1629,9 +1630,9 @@ class Store:
                                f"{FEATURE_SUM} FROM files WHERE {owners} GROUP BY 1", params):
             out[bool(r["proved"])] += int(r["n"]) + FILE_FEATURES * int(r["files"]) + IMAGE_FEATURES * int(r["images"])
             own += int(r["own"])
-        n, shipped = (f"COALESCE(SUM(CASE WHEN status != 'withdrawn' THEN {x} ELSE 0 END), 0)" for x in (1, "shipped"))
-        for r in self.db.query(f"SELECT {proved}, {n} AS n, {shipped} + COALESCE(SUM(disclaimed), 0) AS listed "
-                               f"FROM stamps WHERE {owners} GROUP BY 1", params):
+        for r in self.db.query(f"SELECT {proved}, COALESCE(SUM(CASE WHEN status != 'withdrawn' THEN 1 ELSE 0 END), 0) "
+                               "AS n, COALESCE(SUM(CASE WHEN status != 'withdrawn' THEN shipped WHEN files > 0 THEN "
+                               f"disclaimed ELSE 0 END), 0) AS listed FROM stamps WHERE {owners} GROUP BY 1", params):
             out[bool(r["proved"])] += STAMP_FEATURES * int(r["n"]) + FILE_FEATURES * int(r["listed"])
         if own and self.db.dialect == "postgres":   # each of a file's procedures: its rate, and how many features
             for r in self.db.query(f"SELECT {proved}, SUM((r.value ->> 1)::bigint) AS n FROM files, "
@@ -1656,15 +1657,16 @@ class Store:
         held = self._held()
         return {"total": sum(held.values()), "unverified": held[False]}
 
-    def purge_files(self, sid: str) -> None:
-        """Delete a stamp's fingerprints (after the owner withdraws it). The stamp record and log stay."""
+    def purge_files(self, sid: str, *, let_go: bool = False) -> None:
+        """Delete a stamp's fingerprints (after the owner withdraws it). The stamp record and log stay. ``let_go``: and
+        which files it let go of, as an operator does it to free all the room that a stamp takes."""
         with self.db.transaction():
             self.hold_lists()   # for a caller that holds something by now, this is held too (hold_lists)
             self.hold_evidence()
             self.db.execute("DELETE FROM feats WHERE file_id IN (SELECT id FROM files WHERE stamp_id = ?)", (sid,))
             self.db.execute("DELETE FROM stamp_markers WHERE stamp_id = ?", (sid,))
             self.db.execute("DELETE FROM files WHERE stamp_id = ?", (sid,))
-            self._unlist(sid)
+            self._unlist(sid, let_go)
             # and what could tell which files the owner's statements are about, as somebody who guesses them could
             self.db.execute("UPDATE disclaimers SET salt = '' WHERE stamp_id = ?", (sid,))
             self.db.execute("UPDATE stamps SET shipped = NULL WHERE id = ?", (sid,))   # nor does it count, but what
@@ -2191,15 +2193,19 @@ class Store:
                        "ON CONFLICT (sha256, owner_id) DO UPDATE SET n = lists.n + excluded.n, "
                        "let_go = lists.let_go + excluded.let_go")
 
-    def _unlist(self, sid: str) -> None:
+    def _unlist(self, sid: str, let_go: bool = False) -> None:
         """A stamp's lists go with it. What others are told of a file changes only with the next week. What the stamp
         let go of stays: its owner signed that those files are not theirs, and their later stamps go by that too. Else
-        the next release claims them again (0.7.10, the last look)."""
+        the next release claims them again (0.7.10, the last look). ``let_go``: that goes too."""
+        rest = "" if let_go else " AND disclaimed IS NULL"
         here = ("owner_id = (SELECT owner_id FROM stamps WHERE id = ?) AND sha256 IN (SELECT sha256 FROM shipped "
-                "WHERE stamp_id = ? AND disclaimed IS NULL)")
+                f"WHERE stamp_id = ?{rest})")
+        if let_go:
+            self.db.execute(f"UPDATE lists SET let_go = let_go - 1 WHERE {here} AND sha256 IN (SELECT sha256 FROM "
+                            "shipped WHERE stamp_id = ? AND disclaimed IS NOT NULL)", (sid, sid, sid))
         self.db.execute(f"UPDATE lists SET n = n - 1 WHERE {here}", (sid, sid))
         self.db.execute(f"DELETE FROM lists WHERE n <= 0 AND shown = 0 AND {here}", (sid, sid))
-        self.db.execute("DELETE FROM shipped WHERE stamp_id = ? AND disclaimed IS NULL", (sid,))
+        self.db.execute(f"DELETE FROM shipped WHERE stamp_id = ?{rest}", (sid,))
 
     def shipped_of(self, sid: str) -> list[str]:
         """The hashes of what a stamp's owner ships and does not claim, for the owner alone. Also of what the stamp let

@@ -1911,8 +1911,8 @@ def _disclaim(args) -> bool:
         sys.exit("--json only lists what others say is not theirs. Leave it out to let go of files")
     c = client(args, "owner")
     if not c.supports(DISCLAIM):
-        sys.exit("this registry runs a version before 0.7.10, where a stamp cannot let go of single files. `grantstamp "
-                 "withdraw <stamp>` takes a whole stamp back")
+        sys.exit("a stamp at this registry cannot let go of single files. `grantstamp withdraw <stamp>` takes a whole "
+                 "stamp back")
     titles = letgo.titles(c, owner_id(args))
     if args.stamp and args.stamp not in titles:
         sys.exit(f"{args.stamp} is no stamp of yours here that claims anything")
@@ -2502,10 +2502,9 @@ def cmd_owner_move(args):
                                 stamps=args.stamp or None)
     movable = [s for s in doc["stamps"] if s["status"] == "active"]
     if any(s.get("disclaimers") for s in movable) and not dest.supports(DISCLAIM):
-        for s in movable:   # an older registry would take those files as claimed again
+        for s in movable:   # a registry without the feature would take those files as claimed again
             if s.get("disclaimers"):
-                print(f"{s['stamp']} cannot move: you let go of files of it, and {args.to} runs a version before "
-                      "0.7.10, which does not know of that")
+                print(f"{s['stamp']} cannot move: you let go of files of it, and a stamp at {args.to} cannot do that")
         movable = [s for s in movable if not s.get("disclaimers")]
     for s in [s for s in movable if portable.not_yet_witnessed(s)]:
         print(f"{s['stamp']} cannot move yet: the witnesses of the log have not signed for it, which can take half an "
@@ -3213,7 +3212,8 @@ def cmd_mirror(args):
         print(f"log: {rep['size']} entries (was {rep['before']}), {rep['tiles_written']} new files, checked "
               f"against {policy.logs[0].name}")
         print(f"records: {rep['records']} listed stamps ({rep['records_updated']} updated, "
-              f"{rep['records_removed']} removed)")
+              f"{rep['records_removed']} removed"
+              + (f", {rep['waiting']} newer than the log, for the next run" if rep["waiting"] else "") + ")")
         if rep.get("payloads_written") or rep.get("payloads_missing"):
             print(f"beacons and commitments: {rep['payloads_written']} copied"
                   + (f", {rep['payloads_missing']} to copy on the next run" if rep["payloads_missing"] else ""))
@@ -3231,7 +3231,8 @@ def _mirror_keep(args, policy, src, registry):
                           max_age=args.max_age, audit_record=mirror.record_problems)
         if rep["problems"]:
             raise mirror.LogError("; ".join(rep["problems"]))
-        return f"mirror: {rep['size']} entries (was {rep['before']}), {rep['records']} listed stamps"
+        return (f"mirror: {rep['size']} entries (was {rep['before']}), {rep['records']} listed stamps"
+                + (f", {rep['waiting']} newer than the log" if rep["waiting"] else ""))
 
     try:
         if args.serve:
@@ -3665,7 +3666,8 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("stamp")
     w.set_defaults(func=cmd_withdraw)
 
-    lg = sub.add_parser("disclaim", help="let go of files that your stamps claim and that are not yours after all")
+    lg = sub.add_parser("disclaim", help="let go of files that your stamps claim and that are not yours after all, "
+                        "where the registry has that turned on")
     lg.add_argument("file", nargs="*", help="a path, a folder or a pattern as you registered it, a file on this disk, "
                     "or a SHA-256. Without one: the files that others ship too and say are not theirs")
     lg.add_argument("--stamp", metavar="STAMP", help="in this stamp alone, not in all of yours")

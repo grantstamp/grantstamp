@@ -29,7 +29,7 @@ Effective 30 November 2026. This policy applies to the registry at registry.gran
     From then on the owner can read the claim, including the claimant's name, contact and proof, with `grantstamp case <case>`.
 
 5. While the notice is open, the stamp page shows "Under review", and agents that check the content are told to ask their user rather than refuse.
-6. The owner answers with a statement and proof, such as store-publisher pages, code-signing certificates, dated source history, contracts or registrations: `grantstamp respond <case> --statement "..." --evidence <link>`. Where the case is right about some files only, the owner can let go of those with a signed statement (`grantstamp disclaim`), and say so in the answer.
+6. The owner answers with a statement and proof, such as store-publisher pages, code-signing certificates, dated source history, contracts or registrations: `grantstamp respond <case> --statement "..." --evidence <link>`. Where the case is right about some files only, the owner says so in the answer, and names them. A registry that has letting go of single files turned on also lets the owner take those out of the stamp, with a signed statement (`grantstamp disclaim`).
 7. **No answer by the date:** the stamp is suspended, and the owner is told.
 8. **An answer:** the arbiter reads both sides. If only the claimant has shown proof, the case is upheld and the stamp is suspended. Otherwise the case is rejected and the stamp stays.
 9. The outcome is recorded in the public log with a short note and the digest of the arbiter's signed decision. The claimant's name and contact are not published.

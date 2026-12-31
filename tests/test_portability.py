@@ -887,12 +887,12 @@ def test_the_cli_moves_what_was_let_go_of_and_still_knows_the_files_by_their_nam
     assert "let go of 1 file" in run(a, "disclaim", "src/f1.py", "--yes")
     cosign(pair, a)
     supports = Client.supports
-    with monkeypatch.context() as m:   # an older registry would claim that file again, so it does not get the stamp
+    with monkeypatch.context() as m:   # a registry without that would claim the file again, so it gets no such stamp
         m.setattr(Client, "supports", lambda self, f: supports(self, f) and (f != "disclaim" or self.base == a["url"]))
         m.setattr(Client, "import_stamp", lambda *_a: pytest.fail("nothing was to be sent"))
         with pytest.raises(SystemExit) as e:
             run(a, "owner", "move", "--to", b["url"], "--stamp", courier)
-        said = f"{courier} cannot move: you let go of files of it, and {b['url']} runs a version before 0.7.10"
+        said = f"{courier} cannot move: you let go of files of it, and a stamp at {b['url']} cannot do that"
         assert e.value.code == "no active stamp to move" and said in capsys.readouterr().out
     out = run(a, "owner", "move", "--to", b["url"])
     ids = dict(re.findall(r"(\S+) moved: it is (\S+) at", out))

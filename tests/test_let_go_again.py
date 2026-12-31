@@ -356,7 +356,10 @@ def test_an_audit_of_a_registry_that_was_set_back_says_why_a_statement_is_missin
     monkeypatch.setattr(c, "proof", proof)
     monkeypatch.setattr(c, "stamp", lambda s, **_k: {k: v for k, v in Client.stamp(c, s).items() if k != "disclaimed"})
     assert problems(c, sid) == [client_mod.UNSHOWN]
-    monkeypatch.setattr(Client, "supports", lambda self, f: f != "disclaim")
+    # one of this release shows them, also after its operator turned letting go off again
+    monkeypatch.setattr(Client, "supports", lambda self, f: f != client_mod.DISCLAIM)
+    assert problems(c, sid) == [client_mod.UNSHOWN]
+    monkeypatch.setattr(Client, "supports", lambda self, f: f not in (client_mod.DISCLAIM, client_mod.SALTED))
     assert problems(c, sid) == [client_mod.UNSHOWN + ". The registry runs a version from before 0.7.10 now, which "
                                 "shows none"]
 
@@ -1169,3 +1172,44 @@ def test_what_a_withdrawn_stamp_let_go_of_counts_toward_the_owners_room(registry
             done += 1
     assert done == 3 and exc.value.status == 403 and "also a withdrawn one" in str(exc.value.detail)
     assert store.db.one("SELECT COUNT(*) AS n FROM shipped")["n"] == 3 * 2
+
+
+def test_a_statement_takes_no_room_and_neither_does_the_end_of_its_stamp(registry):
+    """What a live stamp let go of counted twice, and a statement asks for no room. So one account could take up far
+    more than its share, and nothing was left for anybody else (0.7.10, the last look)."""
+    c, store = own(registry), registry["app"].state.store
+    files = [{k: v for k, v in made(n).items() if not isinstance(v, dict)} for n in range(1, 5)]   # no fingerprints
+    sid = c.register({"files": files, "shipped": [sha(2), sha(8)]}, title="Moonrise")["stamp"]["id"]
+    held, one = [store.owner_usage(c.oid)["features"]], store_module.FILE_FEATURES
+    for gone in ([sha(1)], [sha(2), sha(3)]):   # the second one was listed too
+        c.disclaim(sid, gone)
+        held.append(store.owner_usage(c.oid)["features"])
+    assert held == [store_module.STAMP_FEATURES + (4 + 2) * one] * 3
+    c.withdraw(sid)
+    assert store.owner_usage(c.oid)["features"] == 3 * one
+
+
+@pytest.mark.parametrize("ended", [False, True], ids=["live", "withdrawn"])
+def test_an_operator_can_free_all_the_room_of_a_stamp(registry, ended):
+    """A purge left which files the stamp let go of, and they counted for good (0.7.10, the last look)."""
+    c, other, store = own(registry), own(registry, "Real Maker"), registry["app"].state.store
+    keeps = stamped(c, 5, 6)
+    c.disclaim(keeps, [sha(5)])
+    before = store.owner_usage(c.oid)["features"]
+    sid = stamped(c, 1, 2, 3, shipped=[9])
+    c.disclaim(sid, [sha(1), sha(2)])
+    if ended:
+        c.withdraw(sid)
+    a_week_passes(registry)
+    admin.purge_stamp(store, sid, "junk")
+    pub = c.stamp(sid)
+    assert pub["status"] == ("withdrawn" if ended else "suspended") and pub["disclaimed"] == 2
+    assert problems(c, sid) == []
+    assert store.owner_usage(c.oid)["features"] == before + (0 if ended else store_module.STAMP_FEATURES)
+    assert store.let_go_known(sid) == 0 and store.let_go_known(keeps) == 1
+    # nor does anybody hear of it from the next week on, and what the other stamp let go of stays as it was
+    a_week_passes(registry)
+    left = store.db.query("SELECT sha256, n, let_go FROM lists WHERE owner_id = ?", (c.oid,))
+    assert [(r["sha256"], r["n"], r["let_go"]) for r in left] == [(sha(5), 1, 1)]
+    got = other.register({"files": [made(1), made(5)]}, title="Mine", dry_run=True)
+    assert got["listed_by_others"] == {"1": 1}
