@@ -1,6 +1,6 @@
 # Case policy
 
-Effective 30 November 2026. This policy applies to the registry at registry.grantstamp.io. Other registries running the same software set their own.
+Effective 1 January 2027. This policy applies to the registry at registry.grantstamp.io. Other registries running the same software set their own.
 
 **Who can open a case:** anyone, through the form linked on every stamp page (`https://grantstamp.io/case.html?stamp=...`) or `POST /v1/disputes`. Give your name, a contact address, the reason and links to your proof.
 

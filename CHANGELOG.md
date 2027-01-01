@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.10 (2027-01-01)
 
 What an owner answered holds from release to release, wherever a file moves. A way to let go of single files of a stamp is built, and off for now. No fingerprint changes.
 

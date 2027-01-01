@@ -1,6 +1,6 @@
 # Privacy notice
 
-*Effective 9 December 2026, for the hosted registry at registry.grantstamp.io. "We" means the operator of that registry.*
+*Effective 1 January 2027, for the hosted registry at registry.grantstamp.io. "We" means the operator of that registry.*
 
 **What we never receive:** your files. All fingerprinting happens on your machine or in your browser.
 
