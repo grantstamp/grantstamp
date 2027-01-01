@@ -1190,9 +1190,11 @@ def test_a_statement_takes_no_room_and_neither_does_the_end_of_its_stamp(registr
 
 
 @pytest.mark.parametrize("ended", [False, True], ids=["live", "withdrawn"])
-def test_an_operator_can_free_all_the_room_of_a_stamp(registry, ended):
-    """A purge left which files the stamp let go of, and they counted for good (0.7.10, the last look)."""
-    c, other, store = own(registry), own(registry, "Real Maker"), registry["app"].state.store
+def test_an_operator_can_free_the_room_of_a_stamp_and_what_its_owner_signed_holds(registry, ended):
+    """A purge left which files the stamp let go of, and they counted for good (0.7.10, the last look). Then a purge
+    deleted them, and the owner's next release claimed such a file again without a word (the short look). It keeps
+    them now, and they count no more."""
+    c, store = own(registry), registry["app"].state.store
     keeps = stamped(c, 5, 6)
     c.disclaim(keeps, [sha(5)])
     before = store.owner_usage(c.oid)["features"]
@@ -1206,10 +1208,13 @@ def test_an_operator_can_free_all_the_room_of_a_stamp(registry, ended):
     assert pub["status"] == ("withdrawn" if ended else "suspended") and pub["disclaimed"] == 2
     assert problems(c, sid) == []
     assert store.owner_usage(c.oid)["features"] == before + (0 if ended else store_module.STAMP_FEATURES)
-    assert store.let_go_known(sid) == 0 and store.let_go_known(keeps) == 1
-    # nor does anybody hear of it from the next week on, and what the other stamp let go of stays as it was
+    assert store.let_go_known(sid) == 2 and store.let_go_known(keeps) == 1
+    # the next release hears of them as before, and a program that knows nothing of it is refused
+    said = c.register({"files": [made(1), made(2), made(4)]}, title="Next", dry_run=True)
+    assert sorted(said["let_go_before"]) == ["0", "1"]
+    with pytest.raises(RegistryError) as e:
+        c._request("POST", f"/v1/stamps/{keeps}/files", {"files": [made(1)]}, sign=True)
+    assert e.value.status == 409 and "let go of" in str(e.value.detail)
     a_week_passes(registry)
-    left = store.db.query("SELECT sha256, n, let_go FROM lists WHERE owner_id = ?", (c.oid,))
-    assert [(r["sha256"], r["n"], r["let_go"]) for r in left] == [(sha(5), 1, 1)]
-    got = other.register({"files": [made(1), made(5)]}, title="Mine", dry_run=True)
-    assert got["listed_by_others"] == {"1": 1}
+    left = store.db.query("SELECT sha256, n, let_go FROM lists WHERE owner_id = ? ORDER BY sha256", (c.oid,))
+    assert [(r["sha256"], r["n"], r["let_go"]) for r in left] == sorted((sha(k), 1, 1) for k in (1, 2, 5))

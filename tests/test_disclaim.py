@@ -362,14 +362,20 @@ def test_no_other_way_leads_back_into_the_stamp(registry):
         with pytest.raises(RegistryError) as e:
             add(c, sid, made(8), odd)
         assert e.value.status == 409 and "you let go of 1 of these files" in e.value.detail
-    # the operator deleted what the registry held of it, also which files these were, and set the stamp free again
+    # the operator deleted what the registry held of it, but for which files the stamp let go of (0.7.10, the last
+    # look), and set the stamp free again
     admin.purge_stamp(store, sid, "to free the space")
     admin.set_stamp_status(store, sid, "active")
-    for f in (made(2), made(1)):
-        with pytest.raises(RegistryError) as e:
-            add(c, sid, f)
-        assert e.value.status == 409 and "no longer holds which ones" in e.value.detail
-    assert found(registry, 2) == {} and c.stamp(sid)["disclaimed"] == 1
+    with pytest.raises(RegistryError) as e:
+        add(c, sid, made(2))
+    assert e.value.status == 409 and "you let go of 1 of these files" in e.value.detail
+    add(c, sid, made(1))
+    assert found(registry, 2) == {} and list(found(registry, 1)) == [sid] and c.stamp(sid)["disclaimed"] == 1
+    # where the registry no longer knows them, as after a registry from before 0.7.10 deleted them, it takes nothing
+    store.db.execute("DELETE FROM shipped WHERE stamp_id = ?", (sid,))
+    with pytest.raises(RegistryError) as e:
+        add(c, sid, made(3))
+    assert e.value.status == 409 and "no longer holds which ones" in e.value.detail
     # one that let go of nothing takes them, as before
     plain = stamped(c, 5)
     admin.purge_stamp(store, plain, "to free the space")

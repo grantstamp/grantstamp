@@ -97,14 +97,15 @@ def set_stamp_status(store: Store, stamp_id: str, status: str) -> dict[str, Any]
 
 def purge_stamp(store: Store, stamp_id: str, note: str = "") -> dict[str, Any]:
     """Suspend a stamp and delete its fingerprints, to free the space a junk registration took. One that its owner
-    withdrew stays so, and gives back what it still takes: which files it let go of (0.7.10)."""
+    withdrew stays so. Which files a stamp let go of stays too, and counts no more, so that what its owner signed
+    holds for their later releases (0.7.10, the short look)."""
     if not store.stamp(stamp_id):
         raise SystemExit(f"no such stamp {stamp_id}")
     with store.db.transaction():
         store.hold_lists()
         if store.stamp(stamp_id)["status"] != "withdrawn":   # type: ignore[index]
             store.set_stamp_status(stamp_id, "suspended", cause={"by": "operator", "purged": True})
-        store.purge_files(stamp_id, let_go=True)
+        store.purge_files(stamp_id)
         store.db.execute("UPDATE stamps SET files = 0, bytes = 0 WHERE id = ?", (stamp_id,))
         store.log_append("stamp.purged", stamp_id, {"note": note})
     return store.stamp_public(stamp_id) or {}
