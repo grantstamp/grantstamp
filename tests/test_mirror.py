@@ -907,3 +907,125 @@ def test_a_proof_holds_what_ties_the_stamp_to_its_owner_then_the_newest(registry
     rep = mirror.pull(source(registry), tmp_path / "copy", policy_of(registry), registry="http://testserver",
                       audit_record=mirror.record_problems)
     assert rep["problems"] == [] and rep["records"] == 1, rep
+
+
+# ---------------------------------------------------------------- a record that is newer than the log
+def _from_a_log_of_before(registry, checkpoint):
+    """The registry, whose newest checkpoint that enough witnesses signed is this one, as for half an hour."""
+    src = source(registry)
+    real = registry["http"]
+
+    def answer(request):
+        path = request.url.raw_path.decode()
+        if path == "/log/checkpoint":
+            return httpx.Response(200, content=checkpoint)
+        got = real.request(request.method, path, content=request.content)
+        return httpx.Response(got.status_code, content=got.content, headers={
+            "content-type": got.headers.get("content-type", "application/json")})
+    src.http = httpx.Client(transport=httpx.MockTransport(answer))
+    return src
+
+
+def _waits(registry, checkpoint, dest, **kw):
+    return mirror.pull(_from_a_log_of_before(registry, checkpoint), dest, policy_of(registry),
+                       registry="http://testserver", audit_record=mirror.record_problems, **kw)
+
+
+@pytest.mark.parametrize("fresh_folder", [False, True], ids=["the same folder", "from the published copy"])
+@pytest.mark.parametrize("held", [False, True], ids=["no copy yet", "a copy"])
+@pytest.mark.parametrize("change", ["owner", "stamp"])
+def test_a_record_newer_than_the_log_is_no_problem_and_comes_with_the_next_run(registry, owner, builds, tmp_path,
+                                                                               change, held, fresh_folder):
+    """A checkpoint waits for its witnesses for up to half an hour, and a record says at once what changed. A mirror
+    called that a problem, and never asked for the stamp again (0.7.10)."""
+    sid, c, dest = register(owner, builds)["id"], owner["client"], tmp_path / "m"
+
+    def changes(how):
+        if change == "owner":
+            c.revoke(how)   # an entry about the owner alone
+        else:
+            c.set_policy(sid, POLICY | {"message": how})
+    if held:
+        assert _pull(registry, dest)["records"] == 1
+        changes("in the log")   # so the copy no longer says what the log does, and the record is read again
+    before = registry["http"].get("/log/checkpoint").content
+    changes("after it")
+    rep = _waits(registry, before, dest)
+    assert rep["problems"] == [] and rep["waiting"] == 1 and rep["records"] == 0 and rep["records_removed"] == held
+    assert json.loads((dest / "records" / "index.json").read_text())["again"] == [sid]
+    # the witnesses signed since: the stamp comes, though none of the log's new entries may name it
+    also, dest = ([str(dest)], tmp_path / "next") if fresh_folder else ([], dest)
+    rep = _pull(registry, dest, also=also)
+    assert rep["problems"] == [] and rep["waiting"] == 0 and rep["records"] == rep["records_updated"] == 1
+    assert json.loads((dest / "records" / "index.json").read_text())["again"] == []
+
+
+@pytest.mark.parametrize("how", ["an entry left out", "an entry told otherwise", "no list"])
+def test_newer_entries_excuse_nothing_that_the_log_holds(registry, owner, builds, tmp_path, monkeypatch, how):
+    """A record is only newer than the log if it lists all that the log holds, and then more. Any other one is a problem
+    of its stamp, on each run until it is right (0.7.10)."""
+    sid, real, wrong = register(owner, builds)["id"], mirror._fetch_record, [True]
+
+    def fetch(*args):
+        rec = real(*args)
+        if wrong[0]:
+            listed = rec["proof"]["owner_log"]
+            later = {**listed[-1], "seq": 10_000}
+            rec["proof"]["owner_log"] = {"an entry left out": [*listed[1:], later], "no list": 7,
+                                         "an entry told otherwise": [{**listed[0], "digest": "sha256:" + "0" * 64},
+                                                                     *listed[1:], later]}[how]
+        return rec
+    monkeypatch.setattr(mirror, "_fetch_record", fetch)
+    for run in range(2):   # it is asked for again, though the log did not grow
+        rep = _pull(registry, tmp_path / "m")
+        assert len(rep["problems"]) == 1 and sid in rep["problems"][0] and rep["waiting"] == rep["records"] == 0, run
+    wrong[0] = False
+    rep = _pull(registry, tmp_path / "m")
+    assert rep["problems"] == [] and rep["records"] == rep["records_updated"] == 1
+
+
+def test_a_copy_cannot_name_what_the_log_does_not(registry, owner, builds, tmp_path):
+    """What a published copy says it could not copy is asked for only where the verified log names it."""
+    sid = register(owner, builds)["id"]
+    policy, published = policy_of(registry), tmp_path / "published"
+    assert _pull(registry, published)["records"] == 1
+    index = json.loads((published / "records" / "index.json").read_text())
+    odd = ["stamp_0000000000000000", "../../x", 7, None, {}, owner["id"], sid]
+    (published / "records" / "index.json").write_text(json.dumps({**index, "again": odd}))
+    asked, real = [], registry["http"]
+
+    def counting(request):
+        asked.append(request.url.path)
+        r = real.request(request.method, str(request.url), content=request.content)
+        return httpx.Response(r.status_code, content=r.content, headers={
+            "content-type": r.headers.get("content-type", "")})
+    src = mirror.Source("http://testserver/log", http=httpx.Client(transport=httpx.MockTransport(counting)))
+    rep = mirror.pull(src, tmp_path / "m", policy, also=[str(published)], registry="http://testserver",
+                      audit_record=mirror.record_problems)
+    assert rep["problems"] == [] and rep["records"] == 1
+    assert {p for p in asked if p.startswith("/v1/stamps/")} == {f"/v1/stamps/{sid}", f"/v1/stamps/{sid}/proof"}
+
+
+@pytest.mark.parametrize("newer", [False, True])
+def test_the_command_says_which_records_wait_and_ends_well(registry, owner, builds, tmp_path, monkeypatch, capsys,
+                                                           newer):
+    """A job that copies a registry takes any other end for a failure, and keeps its last copy."""
+    from grantstamp import cli
+
+    register(owner, builds)
+    before = registry["http"].get("/log/checkpoint").content
+    if newer:
+        owner["client"].revoke("after it")
+    src, policy = _from_a_log_of_before(registry, before), tmp_path / "policy"
+    policy.write_text(registry["http"].get("/v1/log/policy").text)
+    monkeypatch.setattr(mirror, "Source", lambda *where, http=None: src if where == ("http://testserver/log",) else
+                        _Source(*where, http=http))
+    with pytest.raises(SystemExit) as end:
+        cli.main(["mirror", "http://testserver/log", str(tmp_path / "m"), "--policy", str(policy)])
+    said = capsys.readouterr().out
+    assert end.value.code == 0 and "PROBLEM" not in said
+    assert ("(0 updated, 0 removed, 1 newer than the log, for the next run)" if newer else
+            "(1 updated, 0 removed)") in said
+
+
+_Source = mirror.Source

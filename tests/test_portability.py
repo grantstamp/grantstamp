@@ -7,6 +7,7 @@ Each registry here has an address of its own, so every check that compares addre
 
 import base64
 import json
+import re
 import shutil
 
 import pytest
@@ -238,6 +239,119 @@ def test_a_stamp_moves_with_what_it_lists_as_shipped_and_what_it_says_of_the_rep
     rows = b["store"].db.query("SELECT sha256 FROM shipped ORDER BY sha256")
     assert [r["sha256"] for r in rows] == ["b" * 64, "c" * 64]
     assert at_b.audit([moved["id"]], witness=None, check_dns=False)["ok"]
+
+
+def _made(seed):
+    from grantstamp.fingerprint import REF_CAP, Options
+    from grantstamp.fingerprint.bundle import entry_from_bytes
+
+    text = "\n\n".join(f"def step_{seed}_{j}(a, b):\n    return (a * {seed * 37 + j} + b) % {9000 + seed * j}"
+                       for j in range(40))
+    return entry_from_bytes(text.encode(), f"f{seed}.py", Options(cap=REF_CAP))
+
+
+def test_a_stamp_moves_without_what_its_owner_let_go_of(pair, monkeypatch):
+    """What the owner signed about files that are not theirs moves along, and the ticket names it. So the new registry
+    does not claim those files again, whatever the exact uploads hold (0.7.10)."""
+    import grantstamp.client as client_mod
+
+    a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
+    for reg in (a, b):   # it asks more often than an owner may
+        reg["settings"].limits.update(dict.fromkeys(reg["settings"].limits, 100_000))
+    monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", 2)
+    key = generate_key()
+    at_a, oid_a = owner_at(a, key)
+    files = [_made(s) for s in range(1, 6)]
+    shas = [f["sha256"] for f in files]
+
+    def keep(sid, i, upload):
+        (bundles / sid).mkdir(parents=True, exist_ok=True)
+        (bundles / sid / f"{i}.json").write_text(json.dumps(upload))
+    sid = at_a.register({"files": files}, title="Starfall Courier", keep=keep)["stamp"]["id"]
+    plain = at_a.register({"files": [_made(9)]}, title="Plain", keep=keep)["stamp"]["id"]
+    at_a.disclaim(sid, [shas[1]])
+    at_a.disclaim(sid, [shas[2], shas[4]])
+    cosign(pair, a)
+    doc = {x["stamp"]: x for x in portable.build_export(at_a, oid_a, bundles=bundles)["stamps"]}
+    item = doc[sid]
+    assert [x["files"] for x in item["disclaimers"]] == [[shas[1]], sorted([shas[2], shas[4]])]
+    assert "disclaimers" not in doc[plain]
+    got = at_a.move_ticket(oid_a, b["url"], [sid, plain])
+    said = jws_verify(got["ticket"], lambda kid: a["store"].registry_key().public_key(), typ=portable.MOVE_TYP)[1]
+    # a registry from before 0.7.10 reads "stamps" alone, so it says that the ticket does not name this one
+    assert set(said["stamps"]) == {plain} and set(said["reduced"]) == {sid} and got["refused"] == {}
+    assert said["reduced"][sid]["disclaimers"] == [portable.token_digest(x["claim"]) for x in item["disclaimers"]]
+    # and a client from before does not say that it sends them along, so it gets no ticket for it
+    old = at_a._request("POST", f"/v1/owners/{oid_a}/move", {"to": b["url"], "stamps": [sid, plain]}, sign=True)
+    assert "only grantstamp 0.7.10 or later moves such a stamp" in old["refused"][sid]
+
+    at_b, _ = owner_at(b, key)
+    one, two = item["disclaimers"]
+    for wrong, why in (([], "does not hold all that the owner signed"), ([one], "does not hold all"),
+                       ([two, one], "does not hold all"), ([one, two, two], "or one twice"),
+                       ([one, {**two, "files": [shas[2]]}], "about other files"),
+                       ([one, {**two, "files": [shas[2], shas[3]]}], "about other files"),
+                       ([one, {**two, "salt": "0" * 32}], "about other files"),
+                       ([one, {**two, "salt": "x" * 32}], "lacks its salt"), ([one, {**two, "files": []}], "lacks"),
+                       ([one, {**two, "claim": one["claim"]}], "about other files"),
+                       ([one, {**two, "claim": item["uploads"][0]["claim"]}], "does not verify"),
+                       ([one, {**two, "claim": 7}], "cannot be read"), ("x", "must list"), ([7], "cannot be read")):
+        odd = json.loads(json.dumps({**item, "disclaimers": wrong}))
+        with pytest.raises(RegistryError) as e:
+            at_b.import_stamp(a["url"], got["ticket"], odd)
+        assert e.value.status == 400 and why in str(e.value.detail), (wrong, e.value.detail)
+    moved = at_b.import_stamp(a["url"], got["ticket"], item)["stamp"]
+    assert moved["disclaimed"] == 3 and moved["files"] == 5
+    store = b["store"]
+    rows = {r["sha256"]: r for r in store.db.query("SELECT * FROM files WHERE stamp_id = ?", (moved["id"],))}
+    assert [s for s in shas if rows[s]["third_party"] == 2] == [shas[1], shas[2], shas[4]]
+    assert store.db.one("SELECT COUNT(*) AS n FROM feats WHERE file_id = ?", (rows[shas[1]]["id"],))["n"] == 0
+    for i, f in enumerate(files):
+        hit = at_b.check({"files": [f]}, use="port")["matches"]
+        assert [m["stamp"]["id"] for m in hit] == ([] if i in (1, 2, 4) else [moved["id"]])
+    assert at_b.disclaimers(moved["id"])[0]["files"] == [shas[1]]
+    rep = at_b.audit([moved["id"]], witness=None, check_dns=False)
+    assert rep["ok"] and rep["stamps"][0]["let_go"] == 3 and not rep["stamps"][0]["problems"]
+    seq = store.db.one("SELECT seq FROM upload_commits WHERE stamp_id = ?", (moved["id"],))["seq"]
+    assert store.upload_commitment(seq, moved["id"]) is not None   # its leaves open there
+    assert at_b.import_stamp(a["url"], got["ticket"], doc[plain])["stamp"]["disclaimed"] == 0
+    # there, the owner can let go of more
+    assert at_b.disclaim(moved["id"], [shas[0]])["stamp"]["disclaimed"] == 4
+    assert at_b.audit([moved["id"]], witness=None, check_dns=False)["ok"]
+
+
+def test_a_move_takes_no_statement_about_another_stamp_or_about_files_that_it_never_held(pair):
+    """As from a registry that logged such a one itself. So its log and its ticket name it, and only what the owner
+    signed, and the exact uploads, tell."""
+    a, b, bundles, key, salt = pair["a"], pair["b"], pair["tmp"] / "bundles", generate_key(), "0" * 32
+    for reg in (a, b):
+        reg["settings"].limits.update(dict.fromkeys(reg["settings"].limits, 100_000))
+    at_a, oid = owner_at(a, key)
+    at_b, _ = owner_at(b, key)
+
+    def keep(sid, i, upload):
+        (bundles / sid).mkdir(parents=True, exist_ok=True)
+        (bundles / sid / f"{i}.json").write_text(json.dumps(upload))
+
+    def stamp(*seeds):
+        return at_a.register({"files": [_made(s) for s in seeds]}, title=f"Of {seeds[0]}", keep=keep)["stamp"]["id"]
+    other = stamp(9)
+    for n, (sid, sha, about) in enumerate((
+            (stamp(1, 2), _made(1)["sha256"], None), (stamp(3, 4), _made(3)["sha256"], other),
+            (stamp(5, 6), "f" * 64, None))):
+        jws = claims.sign(key, "disclaim", stamp=about or sid, files=claims.disclaimed_digest([sha], salt), n=1)
+        a["store"].keep_disclaimers(sid, oid, [([sha], thumbprint(public_jwk(key)), jws, salt)])
+        cosign(pair, a)
+        item = next(x for x in portable.build_export(at_a, oid, bundles=bundles)["stamps"] if x["stamp"] == sid)
+        assert len(item["disclaimers"]) == 1
+        ticket = at_a.move_ticket(oid, b["url"], [sid])["ticket"]
+        if n == 0:
+            assert at_b.import_stamp(a["url"], ticket, item)["stamp"]["disclaimed"] == 1
+            continue
+        why = "about another stamp" if about else "names a file that the stamp does not hold"
+        with pytest.raises(RegistryError) as e:
+            at_b.import_stamp(a["url"], ticket, item)
+        assert e.value.status == 400 and why in str(e.value.detail)
 
 
 def test_a_move_needs_a_valid_ticket_for_the_owners_current_key_and_the_exact_upload(pair, builds):
@@ -730,6 +844,93 @@ def test_the_cli_keeps_each_upload_and_asks_the_destination_first(pair, builds, 
     assert f"{sid} moved already" in capsys.readouterr().out
     moved = [s for s in b["store"].db.query("SELECT id, origin FROM stamps") if s["origin"]]
     assert len(moved) == 1 and json.loads(moved[0]["origin"])["stamp"] == sid
+
+
+def _commands(pair, monkeypatch, capsys):
+    """The command line at both registries, for an owner with an account at each. Gives ``run(registry, *argv)``, which
+    returns what was printed, and ``project(title, *seeds)``, which registers one at the first and gives its stamp."""
+    import grantstamp.client as client_mod
+    from grantstamp import cli
+
+    routes, real = {r["url"]: r["http"] for r in (pair["a"], pair["b"])}, client_mod.Client
+    for reg in (pair["a"], pair["b"]):
+        reg["settings"].limits.update(dict.fromkeys(reg["settings"].limits, 100_000))
+    monkeypatch.setattr(client_mod, "Client",
+                        lambda base, key=None, **kw: real(base, key, http=routes[base.rstrip("/")], solve_pow=True))
+
+    def run(reg, *argv):
+        capsys.readouterr()
+        cli.main(["--registry", reg["url"], *argv])
+        return capsys.readouterr().out
+
+    def project(title, *seeds):
+        for n in seeds:
+            path = pair["tmp"] / title / "src" / f"f{n}.py"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\n\n".join(f"def step_{n}_{j}(a, b):\n    return (a * {n * 37 + j} + b) % {9000 + n * j}"
+                                        for j in range(40)))
+        out = run(pair["a"], "register", str(pair["tmp"] / title), "--title", title, "--yes")
+        return re.search(r"registered stamp (\S+)", out)[1]
+    run(pair["a"], "keygen")
+    for reg in (pair["b"], pair["a"]):
+        run(reg, "owner", "create", "--name", "Starfall Studio", "--contact", "legal@starfall.example",
+            "--accept-terms")
+    return run, project
+
+
+def test_the_cli_moves_what_was_let_go_of_and_still_knows_the_files_by_their_names(pair, monkeypatch, capsys):
+    from grantstamp import cli
+
+    a, b = pair["a"], pair["b"]
+    run, project = _commands(pair, monkeypatch, capsys)
+    courier, plain = project("Courier", 1, 2, 3), project("Plain", 4, 5)
+    assert "let go of 1 file" in run(a, "disclaim", "src/f1.py", "--yes")
+    cosign(pair, a)
+    supports = Client.supports
+    with monkeypatch.context() as m:   # a registry without that would claim the file again, so it gets no such stamp
+        m.setattr(Client, "supports", lambda self, f: supports(self, f) and (f != "disclaim" or self.base == a["url"]))
+        m.setattr(Client, "import_stamp", lambda *_a: pytest.fail("nothing was to be sent"))
+        with pytest.raises(SystemExit) as e:
+            run(a, "owner", "move", "--to", b["url"], "--stamp", courier)
+        said = f"{courier} cannot move: you let go of files of it, and a stamp at {b['url']} cannot do that"
+        assert e.value.code == "no active stamp to move" and said in capsys.readouterr().out
+    out = run(a, "owner", "move", "--to", b["url"])
+    ids = dict(re.findall(r"(\S+) moved: it is (\S+) at", out))
+    assert set(ids) == {courier, plain}
+    # the lists that were kept of the first ones name the files of the new ones, and so do the reports
+    reports = cli.home_dir() / "reports"
+    for old, new in ids.items():
+        was, now_ = (json.loads((reports / f"{x}.files.json").read_text()) for x in (old, new))
+        assert now_["files"] == was["files"] and (now_["stamp"], was["stamp"]) == (new, old)
+        assert (reports / f"{new}.json").read_bytes() == (reports / f"{old}.json").read_bytes()
+    out = run(b, "disclaim", "src/f2.py", "--yes")
+    assert f"  Courier ({ids[courier]}):\n    src/f2.py\n" in out and courier not in out
+    assert at(b).stamp(ids[courier])["disclaimed"] == 2
+
+
+def test_a_stamp_that_no_witness_has_signed_for_yet_holds_up_no_other(pair, monkeypatch, capsys):
+    """The checkpoint that a registry serves is the newest one with its witnesses' signatures. Half an hour can lie
+    between that and a registration. All of an export failed meanwhile, with "no such entry at that size"."""
+    a, b = pair["a"], pair["b"]
+    run, project = _commands(pair, monkeypatch, capsys)
+    old = project("Courier", 1, 2)
+    cosign(pair, a)
+    late = project("Late", 3, 4)
+    path = pair["tmp"] / "export.json"
+    out = run(a, "owner", "export", "--out", str(path))
+    assert f"exported 2 stamps to {path}" in out
+    assert f"note: the witnesses of the log have not signed for {late} yet, which can take half an hour." in out
+    got = {s["stamp"]: s["uploads"][0]["inclusion"] is not None for s in json.loads(path.read_text())["stamps"]}
+    assert got == {old: True, late: False}
+    out = run(a, "owner", "move", "--to", b["url"])
+    waits = f"{late} cannot move yet: the witnesses of the log have not signed for it, which can take half an hour."
+    assert f"{old} moved: it is" in out and waits in out and f"{late} NOT moved" not in out
+    with pytest.raises(SystemExit) as e:
+        run(a, "owner", "move", "--to", b["url"], "--stamp", late)
+    assert e.value.code == "no active stamp to move"
+    cosign(pair, a)
+    assert "have not signed" not in run(a, "owner", "export", "--out", str(path))
+    assert f"{late} moved: it is" in run(a, "owner", "move", "--to", b["url"])
 
 
 def _places(value, at=()):

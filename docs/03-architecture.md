@@ -87,11 +87,14 @@ One limit remains. The token service runs at the registry, so a check through mi
 - **identities**: who stands behind an owner, the level at which it was checked, and when.
 - **agents**: name, URL, trust (registered, trusted or blocked).
 - **stamps**: title, version, kind, policy (JSON), status, whether the stamp is exclusive or shared, file count and bundle digest. Status is active, suspended or withdrawn. Stamps from before 0.3 may be in conflict.
-- **files**: place in its upload (no path since 0.6.7), size, kind, SHA-256, per-layer sampling rate and kept count, dHash, and the signer the registrant's client reported. From 0.7.2, whether it is a third-party file, the arbiter statement that confirmed its origin, and the key a signed-only file counts for.
+- **files**: place in its upload (no path since 0.6.7), size, kind, SHA-256, per-layer sampling rate and kept count, dHash, and the signer the registrant's client reported. From 0.7.2, whether it is a third-party file, the arbiter statement that confirmed its origin, and the key a signed-only file counts for. From 0.7.10, whether its owner let go of it.
+- **shipped** (0.7.9): the hashes of files that a stamp's owner ships and does not claim. From 0.7.10 also of those that the stamp let go of, and by which statement.
+- **lists** (0.7.10): for each owner and file, how many of the owner's stamps list it so, and whether others are told of it, which changes once a week.
+- **disclaimers** (0.7.10): what owners signed about files that a stamp lets go of, with the salt of each statement's digest. **barred**: the hashes of what an owner took out of a stamp while a case held it, so that the same account does not register them again. **questions**: the hashes of files that an owner claims and others list as not theirs, and when the owner was asked about each.
 - **recipes**: fingerprint procedures that owners published.
 - **feats**: an inverted index `(layer, h, file_id)`, with hashes stored as signed 64-bit integers.
 - **events**: every match, with the caller as an id that differs per owner and changes daily. The same caller, stamp, band and decision within one hour is one row, with the number of checks (0.7.8). Deleted after 12 months, or before when there are very many: the oldest go first, of the owners who have most.
-- **alerts**: match, probing, co-owner, prose-overlap, overlap, policy-proposed, signed-only, in-dispute, key-contested, dispute, notice and lapsed alerts. Deleted after 12 months.
+- **alerts**: match, probing, co-owner, prose-overlap, overlap, policy-proposed, signed-only, in-dispute, key-contested, asked, dispute, notice and lapsed alerts. Deleted after 12 months.
 - **codesign_keys** (0.7.2): the code-signing keys each owner proved, by the SHA-256 of the public key. **codesign_pins**: keys whose holder the operator decided. **origin_statements**: arbiters' statements about the origin of exact files.
 - **log**: the transparency log. Each entry holds a digest, never the data itself. The same entries form a hash chain (0.3) and the leaves of a Merkle tree (0.4).
 - **log_cosigs**: the witnesses' cosignatures on log heads.

@@ -59,6 +59,7 @@ def test_postgres_flow(builds):
         assert [r["id"] for r in anon.search("STARFALL pg")["results"]] == [sid]
         owner.set_listed(sid, False)
         assert anon.search("starfall")["results"] == [] and anon.search(sid)["results"][0]["id"] == sid
+        app.state.cache.pop("status", None)     # it may be 10 seconds old, and a client asks before it registers
         st = anon.status()
         assert st["database"]["engine"] == "postgres" and st["database"]["bytes"] > 0 and st["log"]["seq"] >= 2
         store = app.state.store

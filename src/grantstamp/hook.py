@@ -160,7 +160,7 @@ def plan(event: dict[str, Any]) -> list[tuple[Path, str, str]]:
             for g in sorted(glob.glob(str(base / os.path.expanduser(raw)) if not os.path.isabs(raw) else raw))[:50]:
                 add(g, use, base, depth)
             return
-        p = Path(raw).expanduser()
+        p = Path(os.path.expanduser(raw))
         if not p.is_absolute():
             p = base / p
         try:

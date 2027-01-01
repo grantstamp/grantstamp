@@ -143,7 +143,8 @@ def _day(ts: Any) -> str:
 
 LOG_WORDS = {"bitcoin.beacon": "Bitcoin block noted", "stamp.registered": "Registered", "stamp.files": "Files added", "stamp.policy": "Policy changed",
              "stamp.status": "Status changed", "stamp.listing": "Listing changed",
-             "stamp.attested": "Claim signed with the owner's key", "dispute.opened": "Case opened",
+             "stamp.attested": "Claim signed with the owner's key", "stamp.disclaimed": "Files let go of",
+             "dispute.opened": "Case opened",
              "dispute.notice": "Notice to the owner", "dispute.answered": "Owner answered",
              "dispute.lapsed": "Notice lapsed", "dispute.resolved": "Case decided",
              "dispute.reopened": "Case reopened"}
@@ -225,6 +226,7 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
     def some(n: int, what: str) -> str:
         return f'{n:,} {what}{"s" if n != 1 else ""}'
     shipped = int(stamp.get("shipped") or 0)   # on the owner's word, as is what they were asked (0.7.9)
+    let_go = int(stamp.get("disclaimed") or 0)   # and as is this, signed later (0.7.10)
     rep = stamp.get("report") or {}
     answered, unanswered, named = (int(rep.get(k) or 0) for k in ("questions", "open", "names"))
     kept = sum((rep.get("mine") or {}).values())
@@ -269,6 +271,9 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
              *([("Third-party files", third_line)] if third.get("files") else []),
              *([("Shipped, not claimed", f'{some(shipped, "file")} that the owner ships with this work and does not '
                                          'claim. <small>Listed only. They match nothing.</small>')] if shipped else []),
+             *([("No longer claimed", f'{some(let_go, "file")}. The owner signed later that '
+                                      f'{"they are" if let_go != 1 else "it is"} not theirs. <small>The stamp let go '
+                                      f'of {"them" if let_go != 1 else "it"}, for good.</small>')] if let_go else []),
              *([("Before registering", before_line)] if rep else []),
              *([("Origin confirmed", f'{confirmed:,} file{"s" if confirmed != 1 else ""} confirmed by an arbiter to '
                                      'come from this owner. <small>Exact copies only. See '

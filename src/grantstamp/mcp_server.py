@@ -97,7 +97,7 @@ def check_ownership(path: str, intended_use: Use = "analyze", purpose: Optional[
         return {"error": f"intended_use must be one of {', '.join(USES)}"}
     if purpose is not None and purpose not in PURPOSES:
         return {"error": f"purpose must be one of {', '.join(PURPOSES)}"}
-    p = Path(path).expanduser()
+    p = Path(os.path.expanduser(path))
     if not p.exists():
         return {"error": f"no such file or folder: {p}"}
     try:
@@ -161,7 +161,7 @@ def check_ownership(path: str, intended_use: Use = "analyze", purpose: Optional[
 @server.tool()
 def fingerprint_summary(path: str) -> dict[str, Any]:
     """Fingerprint a file or folder locally and summarise the identity layers (no network)."""
-    p = Path(path).expanduser()
+    p = Path(os.path.expanduser(path))
     if not p.exists():
         return {"error": f"no such file or folder: {p}"}
     b = fingerprint(p, Options(max_files=2000))

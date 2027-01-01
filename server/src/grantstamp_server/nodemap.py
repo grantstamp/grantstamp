@@ -27,7 +27,7 @@ What the map leaves out, on purpose:
 - titles of unlisted stamps (they appear under an alias that changes with the key);
 - files a feature does not count for: an entry names only the files of the first owners to hold its feature here,
   as matching counts them (matching.first_holders, 0.7.2);
-- third-party files, which carry no claim (0.7.2).
+- third-party files, which carry no claim (0.7.2), and files that their owner let go of (0.7.10).
 
     /map/<generation>/notice.json    what the log entry commits to
     /map/<generation>/index.json     the first token of each entry bundle, for finding the right one
@@ -263,7 +263,7 @@ def map_weight(db: Any) -> int:
 def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: int,
           now: int | None = None, limit: int = BUILD_LIMIT, common_owners: int = 3,
           salt: bytes | None = None, log_origin: str | None = None,
-          open_cache: dict[tuple[int, int], dict[str, tuple[str, int]]] | None = None,
+          open_cache: dict[tuple[int, int], tuple[int, dict[str, tuple[str, int]]]] | None = None,
           open_dir: Path | None = None, evidence_out: dict[str, Any] | None = None,
           need: Callable[[int], None] = lambda size: None,
           quotas: tuple[int, int, int, int] = (0, 0, 0, 0)) -> dict[str, Any]:
@@ -297,7 +297,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     stamp_rows = db.query("SELECT id, owner_id, status, exclusive, listed, created, policy, title, version, seq "
                           "FROM stamps WHERE status IN ('active', 'conflict') ORDER BY id")
     stamp_ids = [r["id"] for r in stamp_rows]
-    # a third-party file carries no claim, so the map leaves it out (0.7.2)
+    # a third-party file carries no claim, so the map leaves it out (0.7.2), and one that was let go of (0.7.10)
     file_rows = sorted(db.in_batches(f"SELECT id, stamp_id, owner_id, sha256, size, {LAYER_COLUMNS}, origin, cond_key "
                                      "FROM files WHERE COALESCE(third_party, 0) = 0 AND stamp_id IN ({IN})", stamp_ids),
                        key=lambda r: int(r["id"])) if stamp_ids else []
@@ -385,9 +385,10 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                 seeds[f] = (c["seed"], place)
                 ups[f] = {"log": log, "entry": c["entry"], "place": place,
                           "key": sealmap.opening_key(c["seed"], epoch, place)}
-            cached = open_cache.get((c["seq"], epoch)) if open_cache is not None else None
-            if cached and all((odir / n).is_file() for n in cached):
-                opening.update(cached)   # written already, the same all week
+            closed, cached = (open_cache or {}).get((c["seq"], epoch), (0, None))
+            # written already, the same all week, but for files that were let go of since (0.7.10)
+            if cached and closed == c["closed"] and all((odir / n).is_file() for n in cached):
+                opening.update(cached)
             else:
                 todo.append((c, here))
         batch: list[tuple[dict[str, Any], list[tuple[int, int]]]] = []
@@ -397,11 +398,13 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                 continue
             need(0)
             parts = store.parts_by_file(sorted({f for c, _ in batch for f in c["files"]}))
+            gone = store.closed_of([c["seq"] for c, _ in batch if c["closed"]])
             for c, here in batch:
                 ids = c["files"]
                 paged = None
                 if all(f in parts for f in ids):
-                    paged = commit.Paged(c["seed"], len(ids), lambda i, ids=ids: parts[ids[i]])
+                    paged = commit.Paged(c["seed"], len(ids), lambda i, ids=ids, closed=gone.get(c["seq"], {}):
+                                         closed.get(i) or parts[ids[i]])   # one that was let go of is closed (0.7.10)
                 if paged is None or not paged.match(c["root"], c["parts"]):
                     logger.warning("an upload's stored files do not make its logged root: its leaves cannot be opened")
                     for place, f in here:
@@ -419,7 +422,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                         rows[name] = sealmap.opening_row(sealed)
                 opening.update(rows)
                 if open_cache is not None:
-                    open_cache[(c["seq"], epoch)] = rows
+                    open_cache[(c["seq"], epoch)] = c["closed"], rows
             batch = []
 
     def salt_of(f: int, layer: str, value: bytes, tok: bytes, record_key: int) -> bytes:
@@ -752,7 +755,8 @@ class MapService:
                  need: Callable[[int], None] = lambda size: None, quotas: tuple[int, int, int, int] = (0, 0, 0, 0)):
         self.store, self.need, self.quotas = store, need, quotas
         self._origin = origin
-        self._open_cache: dict[tuple[int, int], dict[str, tuple[str, int]]] = {}   # each upload's opening files, by week
+        # each upload's opening files, by week, with the length of what was kept then of files that were let go of
+        self._open_cache: dict[tuple[int, int], tuple[int, dict[str, tuple[str, int]]]] = {}
         self.common_owners = common_owners
         self.key = TokenKey(store, key_generation)
         self.out_dir = out_dir
@@ -909,6 +913,8 @@ class MapService:
         if latest["notice"].get("key_id") != self.key.key_id():   # made before key ids, or under a rotated key
             return True
         if latest["notice"].get("format") != sealmap.FORMAT:   # made by another version: 0.7.4, after a rollback
+            return True
+        if int(self.store.meta_get("map_outdated") or 0) >= latest["seq"]:   # Store.close_again (0.7.10)
             return True
         return self.changed_since(latest["seq"])
 

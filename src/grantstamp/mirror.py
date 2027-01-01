@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import urlencode
 
 import httpx
 
@@ -441,6 +442,24 @@ def tie_problems(sid: str, rec: dict[str, Any], entries: list[dict[str, Any]]) -
             claim = (opened(e) or {}).get("claim")
             if claim in by_hash:
                 bound.add(claim)
+    # What the owner signed about files that the stamp let go of (0.7.10): a statement for each entry, an entry for each
+    # statement, and as many files as the stamp says
+    let_go: list[tuple[str, int, dict[str, Any]]] = []
+    for c in proof.get("disclaimers") or []:
+        try:
+            h, payload = jws_decode_unverified(c["jws"])
+            n = payload["n"]
+            if payload["act"] != "disclaim" or type(n) is not int:
+                raise ValueError("no such statement")
+            let_go.append((digest_json({"claim": "sha256:" + sha256_hex(c["jws"].encode()), "files": n}), n, h))
+        except UNREADABLE:
+            problems.append("a statement about files that are not the owner's cannot be read")
+    if len({d for d, _n, _h in let_go}) < len(let_go):
+        problems.append("a statement about files that are not the owner's counts more than once")
+    if sorted(d for d, _n, _h in let_go) != sorted(e["digest"] for e in mine if e["kind"] == "stamp.disclaimed"):
+        problems.append("what the owner signed about files that the stamp let go of differs from what the log records")
+    elif type(said := pub.get("disclaimed") or 0) is not int or said != sum(n for _d, n, _h in let_go):
+        problems.append("the number of files that the stamp let go of differs from what the log records")
 
     # what the record says now must be what the latest entries say
     if setters[-1]["kind"] == "stamp.policy":
@@ -475,7 +494,8 @@ def tie_problems(sid: str, rec: dict[str, Any], entries: list[dict[str, Any]]) -
     if signed_bound & {str(k) for k in logged}:
         owner_tied = True
     tied = {str(k) for k in logged} | signed_bound
-    for kid in sorted({str(h.get("kid")) for _j, h, _p in claims} - tied):
+    signers = {str(h.get("kid")) for h in (*(h for _j, h, _p in claims), *(h for _d, _n, h in let_go))}
+    for kid in sorted(signers - tied):
         problems.append(f"key {kid[:12]} signed claims but the log never recorded it for this owner")
     if not owner_tied:
         problems.append("the stamp's owner cannot be tied to the log (the owner can fix this with `grantstamp attest`)")
@@ -543,7 +563,7 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
     cp = opened.checkpoint
     report: dict[str, Any] = {"origin": cp.origin, "size": cp.size, "before": before.size if before else 0,
                               "tiles_written": 0, "records": 0, "records_updated": 0, "records_removed": 0,
-                              "problems": []}
+                              "waiting": 0, "problems": []}
 
     # every entry, checked against the signed tree, then the whole tree rebuilt here
     mem = tlog.MemoryTree()
@@ -569,14 +589,10 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
     rec_dir.mkdir(exist_ok=True)
     held = {p.stem: json.loads(p.read_text()) for p in rec_dir.glob("stamp_*.json") if STAMP_ID.match(p.stem)}
     in_log = {e["subject"] for e in entries}
-    refetch: set[str] = set()
+    index = _index(baseline)
+    refetch = {s for s in index["again"] if isinstance(s, str) and s in in_log}   # what the last run could not copy
     if baseline is not None and baseline is not local:   # start from the published copy's records
-        idx = baseline.maybe("records/index.json")
-        try:
-            listed = (loads(idx).get("stamps", []) if idx else [])
-        except (ValueError, AttributeError):
-            listed = []                                    # an index that does not read: the records come afresh
-        for s in listed if isinstance(listed, list) else []:
+        for s in index["stamps"]:
             sid = s.get("id") if isinstance(s, dict) else None
             if not isinstance(sid, str) or not STAMP_ID.match(sid) or sid not in in_log or sid in held:
                 continue                                   # only well-formed ids that the verified log names
@@ -596,17 +612,25 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
               if sid in changed or private_subject(sid) in changed or (r["stamp"].get("owner") or {}).get("id") in changed}
     wanted |= {s for s in changed if s.startswith("stamp_")}   # new or newly listed; unlisted ones are skipped below
     wanted = {s for s in wanted | refetch if STAMP_ID.match(s)}
+    again: list[str] = []   # stamps that this run could not copy. The next one asks for them once more (0.7.10)
     for sid in sorted(wanted):
-        try:
-            rec = _fetch_record(source, registry, sid)
-        except ValueError as exc:   # a copy that does not read: no copy, as for one that does not check
-            rec, why = None, [f"the record cannot be read: {exc}"[:300]]
-        else:
-            why = []
-        if rec is not None and not (_shaped(rec) and rec["stamp"].get("listed") is False):
-            why = _problems(audit_record, sid, rec, entries)   # one now unlisted is dropped below, unchecked
+        for fresh_one in (False, True):
+            try:
+                rec = _fetch_record(source, registry, sid, fresh_one)
+            except ValueError as exc:   # a copy that does not read: no copy, as for one that does not check
+                rec, why = None, [f"the record cannot be read: {exc}"[:300]]
+            else:
+                why = []
+            if rec is not None and not (_shaped(rec) and rec["stamp"].get("listed") is False):
+                why = _problems(audit_record, sid, rec, entries)   # one now unlisted is dropped below, unchecked
+            if not why or not registry:   # else a cache can have an older one, or it changed between the reads (0.7.10)
+                break
         if why:
-            report["problems"].append(f"{sid}: " + ". ".join(why))
+            again.append(sid)
+            if _newer(sid, rec, entries):   # an honest registry's record can be, so it is no problem (0.7.10)
+                report["waiting"] += 1
+            else:
+                report["problems"].append(f"{sid}: " + ". ".join(why))
             if (rec_dir / f"{sid}.json").exists():          # no copy is better than a stale one
                 (rec_dir / f"{sid}.json").unlink()
                 report["records_removed"] += 1
@@ -622,7 +646,7 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
         held[sid] = rec
         report["records_updated"] += 1
     report["records"] = len(held)
-    index_doc = {"origin": cp.origin, "size": cp.size, "updated": int(time.time()),
+    index_doc = {"origin": cp.origin, "size": cp.size, "updated": int(time.time()), "again": again,
                  "stamps": sorted((summary(r) for r in held.values()), key=lambda x: -(x["created"] or 0))}
     _write_atomic(rec_dir / "index.json", json.dumps(index_doc, sort_keys=True).encode())
     # roots and lists of registries that the log holds (0.7), by the hash of their signed part, so a client can read
@@ -848,15 +872,18 @@ def _payloads_from_registry(registry: str, lacking: dict[int, tuple[str, str]],
     return found
 
 
-def _fetch_record(source: Source, registry: str | None, sid: str) -> dict[str, Any] | None:
+def _fetch_record(source: Source, registry: str | None, sid: str, fresh: bool = False) -> dict[str, Any] | None:
+    """``fresh``: from the registry itself, and no copy of it in a cache on the way."""
+    from .client import past_caches
+
     if registry:
         h = source.http
-        base = registry.rstrip("/")
-        r = h.get(f"{base}/v1/stamps/{sid}")
+        base, only = registry.rstrip("/"), "?" + urlencode(past_caches()) if fresh else ""
+        r = h.get(f"{base}/v1/stamps/{sid}{only}")
         if r.status_code == 404:
             return None
         r.raise_for_status()
-        p = h.get(f"{base}/v1/stamps/{sid}/proof")
+        p = h.get(f"{base}/v1/stamps/{sid}/proof{only}")
         p.raise_for_status()
         return {"stamp": loads(r.content), "proof": loads(p.content)}
     data = source.maybe(f"records/{sid}.json")
@@ -939,6 +966,34 @@ def record_problems(sid: str, rec: dict[str, Any], entries: list[dict[str, Any]]
     except UNREADABLE as exc:
         return [f"the record cannot be read: {type(exc).__name__}: {exc}"[:300]]
     return res["problems"]
+
+
+def _newer(sid: str, rec: Any, entries: list[dict[str, Any]]) -> bool:
+    """Whether a record lists all that this log holds about its stamp and its owner, and then more that comes after the
+    log's end. That is so when either changed while the mirror read, or since the last checkpoint that enough
+    witnesses signed. A change that the log holds and the record does not, or tells otherwise, is something else."""
+    try:
+        proof, more = rec["proof"], False
+        for key, about in (("log", {sid, private_subject(sid)}), ("owner_log", {rec["stamp"]["owner"]["id"]})):
+            listed = [e for e in proof[key] if key != "log" or e.get("subject") in about]
+            here = [e for e in listed if e["seq"] <= len(entries)]
+            if [_leaf(e) for e in here] != [_leaf(e) for e in entries if e["subject"] in about]:
+                return False
+            more = more or len(here) < len(listed)
+        return more
+    except (AttributeError, KeyError, TypeError):   # it does not read as a record
+        return False
+
+
+def _index(source: Source | None) -> dict[str, list[Any]]:
+    """What a mirror's folder says of its records: the stamps that it has a copy of, and those that it could not copy.
+    Nothing where there is none, or where it does not read: the records come afresh then."""
+    try:
+        doc = loads((source.maybe("records/index.json") if source else None) or b"{}")
+    except ValueError:
+        doc = None
+    some = {k: doc.get(k) for k in ("stamps", "again")} if isinstance(doc, dict) else {}
+    return {k: some[k] if isinstance(some.get(k), list) else [] for k in ("stamps", "again")}
 
 
 def _shaped(rec: Any) -> bool:

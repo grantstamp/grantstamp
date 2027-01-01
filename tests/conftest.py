@@ -119,6 +119,20 @@ class FakeVerifier:
         return "dns" if self.ok.get(domain) == challenge else None
 
 
+@pytest.fixture(autouse=True)
+def _letting_go_is_on(monkeypatch):
+    """A registry does not let a stamp let go of files unless its operator turned that on (0.7.10). The tests turn it
+    on in every registry that they make. Those of one where it is off start it again with ``restart``."""
+    if create_app is None:
+        return
+    real = Settings.__post_init__
+
+    def turned_on(self):
+        real(self)
+        self.letting_go = True
+    monkeypatch.setattr(Settings, "__post_init__", turned_on)
+
+
 @pytest.fixture()
 def registry(tmp_path):
     if create_app is None:
@@ -128,6 +142,20 @@ def registry(tmp_path):
     app = create_app(settings, verifier=verifier)
     http = TestClient(app)
     return {"app": app, "http": http, "verifier": verifier, "settings": settings}
+
+
+@pytest.fixture(autouse=True)
+def _no_waiting_for_caches(monkeypatch):
+    """No cache stands before a registry of these tests, so an audit reads twice, and not a minute later once more."""
+    monkeypatch.setattr("grantstamp.client.READ_AGAIN", (0.0,))
+
+
+def restart(registry, *, letting_go):
+    """The same registry after its operator started it again, with letting go of single files turned on or off."""
+    registry["settings"].letting_go = letting_go
+    registry["app"] = create_app(registry["settings"], verifier=registry["verifier"])
+    registry["http"] = TestClient(registry["app"])
+    return registry
 
 
 def make_client(registry, key=None):

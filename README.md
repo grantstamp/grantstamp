@@ -122,7 +122,7 @@ Each release is archived on Zenodo with a DOI (badge above). Citation details ar
 
 ## License
 
-The client library, CLI, MCP server, agent hook and website are Apache-2.0 ([LICENSE](LICENSE)). The registry server in [server/](server/) (`grantstamp-server`) is AGPL-3.0-only ([server/LICENSE](server/LICENSE)). Anyone who runs a modified copy for others must share their changes.
+The client library, CLI, MCP server, agent hook and website are Apache-2.0 ([LICENSE](LICENSE)). The registry server in [server/](server/) (`grantstamp-server`) is AGPL-3.0-only ([server/LICENSE](server/LICENSE)). Anyone who runs a modified copy for others must share their changes. [AGENTS.md](AGENTS.md) says the same to AI coding tools, which often read that file by themselves.
 
 Copyright 2026 The Grantstamp Authors. "Grantstamp" and the Grantstamp seal are trademarks of the project owner. Neither licence grants trademark rights. See [TRADEMARK.md](TRADEMARK.md).
 

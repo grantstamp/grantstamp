@@ -22,7 +22,8 @@
   var LOG_WORDS = {
     "bitcoin.beacon": "Bitcoin block noted", "stamp.registered": "Registered", "stamp.files": "Files added",
     "stamp.policy": "Policy changed", "stamp.status": "Status changed", "stamp.listing": "Listing changed",
-    "stamp.attested": "Claim signed with the owner's key", "dispute.opened": "Case opened",
+    "stamp.attested": "Claim signed with the owner's key", "stamp.disclaimed": "Files let go of",
+    "dispute.opened": "Case opened",
     "dispute.notice": "Notice to the owner", "dispute.answered": "Owner answered", "dispute.lapsed": "Notice lapsed",
     "dispute.resolved": "Case decided", "dispute.reopened": "Case reopened"
   };
@@ -149,6 +150,7 @@
       ", as the owner's copy of grantstamp read them. <small>Listed only. They carry no claim.</small>";
     function some(n, what) { return commas(n) + " " + what + (n !== 1 ? "s" : ""); }
     var shipped = int(stamp.shipped || 0);   // on the owner's word, as is what they were asked (0.7.9)
+    var letGo = int(stamp.disclaimed || 0);   // and as is this, signed later (0.7.10)
     var rep = stamp.report || {};
     var answered = int(rep.questions || 0), unanswered = int(rep.open || 0), named = int(rep.names || 0);
     var kept = Object.keys(rep.mine || {}).reduce(function (n, k) { return n + int(rep.mine[k]); }, 0);
@@ -199,6 +201,11 @@
     if (shipped) {
       facts.push(["Shipped, not claimed", some(shipped, "file") + " that the owner ships with this work and does not " +
         "claim. <small>Listed only. They match nothing.</small>"]);
+    }
+    if (letGo) {
+      facts.push(["No longer claimed", some(letGo, "file") + ". The owner signed later that " +
+        (letGo !== 1 ? "they are" : "it is") + " not theirs. <small>The stamp let go of " +
+        (letGo !== 1 ? "them" : "it") + ", for good.</small>"]);
     }
     if (stamp.report) facts.push(["Before registering", beforeLine]);
     if (confirmed) {

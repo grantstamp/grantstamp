@@ -1123,6 +1123,9 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     if not qfiles:
         return []
     nq = len(qfiles)
+    if void := store.void_markers((m, q.sha256) for q in qfiles for m in q.markers):   # 0.7.10
+        for q in qfiles:
+            q.markers = [m for m in q.markers if (m, q.sha256) not in void]
     budget = budget or Budget()
     held_before = budget.held   # by the answers of the request's earlier searches
     budget.hold(HELD_LIST * sum(3 + len(q.layers) + len(q.recipes) for q in qfiles))

@@ -83,21 +83,28 @@ def set_agent_limit(store: Store, agent_id: str, per_minute: int) -> dict[str, A
     return store.agent(agent_id, private=True) or {}
 
 
+@_in_one_step
 def set_stamp_status(store: Store, stamp_id: str, status: str) -> dict[str, Any]:
     if status not in ("active", "conflict", "suspended", "withdrawn"):
         raise SystemExit("status must be active, conflict, suspended or withdrawn")
     if not store.stamp(stamp_id):
         raise SystemExit(f"no such stamp {stamp_id}")
     store.set_stamp_status(stamp_id, status, cause={"by": "operator"})
+    if status != "suspended":   # the operator decided anew: what its owner took out of it is free again (0.7.10)
+        store.unbar(stamp_id)
     return store.stamp_public(stamp_id) or {}
 
 
 def purge_stamp(store: Store, stamp_id: str, note: str = "") -> dict[str, Any]:
-    """Suspend a stamp and delete its fingerprints, to free the space a junk registration took."""
+    """Suspend a stamp and delete its fingerprints, to free the space a junk registration took. One that its owner
+    withdrew stays so. Which files a stamp let go of stays too, and counts no more, so that what its owner signed
+    holds for their later releases (0.7.10, the short look)."""
     if not store.stamp(stamp_id):
         raise SystemExit(f"no such stamp {stamp_id}")
     with store.db.transaction():
-        store.set_stamp_status(stamp_id, "suspended", cause={"by": "operator", "purged": True})
+        store.hold_lists()
+        if store.stamp(stamp_id)["status"] != "withdrawn":   # type: ignore[index]
+            store.set_stamp_status(stamp_id, "suspended", cause={"by": "operator", "purged": True})
         store.purge_files(stamp_id)
         store.db.execute("UPDATE stamps SET files = 0, bytes = 0 WHERE id = ?", (stamp_id,))
         store.log_append("stamp.purged", stamp_id, {"note": note})
@@ -481,8 +488,26 @@ def export_owner(store: Store, owner_id: str) -> dict[str, Any]:
                                      for r in store.db.query("SELECT id FROM disputes WHERE stamp_id = ?", (sid,))],
         "keys": store.db.query("SELECT kid, created, revoked FROM keys WHERE pid = ?", (owner_id,)),
         "claims": {sid: store.claims_for(sid) for sid in sids},
+        # the files that they ship and do not claim, and what they signed about those that a stamp let go of, whole:
+        # with the salt and the files that it covers (0.7.10)
+        "shipped": {sid: some for sid in sids if (some := store.shipped_of(sid))},
+        "let_go_of": {sid: some for sid in sids if (some := _let_go_of(store, sid))},
+        "barred": store.db.query("SELECT stamp_id, sha256 FROM barred WHERE owner_id = ? ORDER BY stamp_id, sha256",
+                                 (owner_id,)),
+        "asked_about": store.db.query("SELECT sha256, asked FROM questions WHERE owner_id = ? ORDER BY sha256",
+                                      (owner_id,)),
         "alerts": store.alerts_for(owner_id, most=1000)[0],
     }
+
+
+def _let_go_of(store: Store, sid: str) -> list[dict[str, Any]]:
+    """What an owner signed about files of a stamp that are not theirs, each statement with the files that it covers."""
+    out: list[dict[str, Any]] = []
+    after: int | None = 0
+    while after is not None:
+        some, after = store.disclaimers_whole(sid, after)
+        out += some
+    return out
 
 
 @_in_one_step

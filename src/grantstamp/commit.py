@@ -26,6 +26,9 @@ Leaves and inner nodes are hashed as in RFC 6962, with different first bytes, so
 From 0.7 an upload's tree is padded to a power of two, at least 8, with leaves made from the seed, so the count
 of parts its public commitment entry holds says only roughly how many files an upload has. Uploads committed
 before 0.7 have no padding, and check the same way: an opening proves its leaf under whatever count was logged.
+
+A file whose owner let go of it is closed (0.7.10): its values are deleted, and of its parts only their leaves in the
+upload's tree are kept. So the upload's other files still open, and nobody can open that one again.
 """
 
 from __future__ import annotations
@@ -55,6 +58,11 @@ _LAYER = re.compile(r"[a-z][a-z0-9]{0,31}")
 _VALUE = re.compile(r"[0-9a-f]{16}|[0-9a-f]{64}")
 
 Part = tuple[Iterable[str], Mapping[str, Any]]   # a file and layer: its values, and what its part leaf also holds
+
+
+class Closed(tuple[bytes, ...]):
+    """What is kept of a closed file, in place of its parts: the leaf of each in the upload's tree, in their order. It
+    says nothing of the file, since each leaf under those has a salt."""
 
 
 class OpeningError(ValueError):
@@ -209,6 +217,14 @@ def pads(seed: bytes, count: int, pad: bool = True) -> list[bytes]:
             for j in range(count, size)]
 
 
+def close(seed: bytes, file: int, layers: Mapping[str, Part]) -> Closed:
+    """What to keep of a file of an upload whose values are deleted. ``file``: its place in the upload."""
+    if len(seed) != SEED_BYTES:
+        raise ValueError(f"a seed is {SEED_BYTES} bytes")
+    return Closed(part_leaf(file, layer, _root(_each(packed)), len(packed) // HASH_BYTES, layers[layer][1])
+                  for layer in sorted(layers) if (packed := _digests(seed, file, layer, layers[layer][0])))
+
+
 def root_and_parts(seed: bytes, files: Iterable[Mapping[str, Part]], pad: bool = True) -> tuple[bytes, int]:
     """What an upload's log entry needs: its root and how many leaves its tree has, padding included. This keeps
     only the hashes of one file and layer in memory at a time, and one file's values when ``files`` makes them as they
@@ -221,15 +237,19 @@ def root_and_parts(seed: bytes, files: Iterable[Mapping[str, Part]], pad: bool =
 
 class Upload:
     """The commitment of one upload, held whole, to open leaves. files[i] maps each layer of file i to its values
-    and to what its part leaf also holds."""
+    and to what its part leaf also holds, or is what is kept of a closed file."""
 
-    def __init__(self, seed: bytes, files: list[Mapping[str, Part]], pad: bool = True):
+    def __init__(self, seed: bytes, files: Sequence[Mapping[str, Part] | Closed], pad: bool = True):
         self.seed = seed
         self._parts = []
-        for i, layer, hashed, meta in _parts(seed, files):
-            self._parts.append((i, layer, tlog.MemoryTree(h for h, _ in hashed),
-                                {v: k for k, (_, v) in enumerate(hashed)}, meta))
-        tops = [part_leaf(i, layer, t.at().root(), len(t), meta) for i, layer, t, _, meta in self._parts]
+        tops: list[bytes] = []
+        closed = {i: x for i, x in enumerate(files) if isinstance(x, Closed)}
+        for i, layer, hashed, meta in _parts(seed, [{} if isinstance(x, Closed) else x for x in files]):
+            tops += [leaf_ for j in sorted(closed) if j < i for leaf_ in closed.pop(j)]
+            tree = tlog.MemoryTree(h for h, _ in hashed)
+            self._parts.append((len(tops), i, layer, tree, {v: k for k, (_, v) in enumerate(hashed)}, meta))
+            tops.append(part_leaf(i, layer, tree.at().root(), len(tree), meta))
+        tops += [leaf_ for j in sorted(closed) for leaf_ in closed[j]]
         self._tree = tlog.MemoryTree(tops + pads(seed, len(tops), pad))
 
     @property
@@ -245,7 +265,7 @@ class Upload:
 
     def open(self, file: int, layer: str, value: str) -> dict[str, Any]:
         """The opening of one leaf, for a verifier who already holds its value."""
-        for k, (i, lay, tree, where, meta) in enumerate(self._parts):
+        for k, i, lay, tree, where, meta in self._parts:
             if i != file or lay != layer:
                 continue
             if value not in where:
@@ -265,11 +285,12 @@ def page_roots(hashes: Sequence[bytes]) -> list[tuple[bytes, bytes]]:
 
 class Paged:
     """An upload's commitment, served file by file (0.7). parts_of(i) gives file i's parts, as an upload's files
-    list does. Each leaf is hashed once. The leaves of the layers a map holds stay in memory, one upload at a time,
-    with one leaf for each file and layer of the upload's own tree. pad: as root_and_parts, or None to take
-    whichever of the two gives the root that was logged (see match)."""
+    list does, or what is kept of it once it is closed. Each leaf is hashed once. The leaves of the layers a map
+    holds stay in memory, one upload at a time, with one leaf for each file and layer of the upload's own tree.
+    pad: as root_and_parts, or None to take whichever of the two gives the root that was logged (see match)."""
 
-    def __init__(self, seed: bytes, count: int, parts_of: Callable[[int], Mapping[str, Part]], pad: bool = True):
+    def __init__(self, seed: bytes, count: int, parts_of: Callable[[int], Mapping[str, Part] | Closed],
+                 pad: bool = True):
         if len(seed) != SEED_BYTES:
             raise ValueError(f"a seed is {SEED_BYTES} bytes")
         self.seed, self.count = seed, count
@@ -278,6 +299,9 @@ class Paged:
         self._tops: list[bytes] = []
         for i in range(count):
             layers = parts_of(i)
+            if isinstance(layers, Closed):
+                self._tops += layers
+                continue
             for layer in sorted(layers):
                 values, meta = layers[layer]
                 hashes = list(_each(_digests(seed, i, layer, values)))

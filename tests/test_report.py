@@ -180,6 +180,35 @@ def test_a_package_and_what_is_in_it_are_one_question_and_so_are_the_packages_be
     assert [e["path"] for e in rep.files] == claimed(rep) == ["game-1.0.whl!", "game.py", "METADATA"]
 
 
+def test_a_question_about_a_package_opens_down_to_its_files(tmp_path):
+    """A project's own wheel can hold one file that somebody else made. "open" in the answers file came back as the same
+    question at every run, since the folders in a package were opened no further than the first."""
+    box = "dist/mytool-1.0.whl"
+    files = [entry("src/a.py"), entry(box), *(entry(f"{box}!/{p}") for p in (
+        "mytool/core.py", "mytool/net/hash.py", "mytool/net/http.py", "mytool-1.0.dist-info/METADATA"))]
+    rep = R.make(files)
+    [whole] = rep.lines
+    top = R.split(rep, whole)
+    assert [(x.what, len(x.at)) for x in top] == [(f"{box}!/mytool", 3), (box, 1), (f"{box}!/mytool-1.0.dist-info", 1)]
+    assert R.describe(rep, top[0])[0] == f"{box}!/mytool/ (3 files)"
+    inner = R.split(rep, top[0])
+    assert [(x.what, len(x.at)) for x in inner] == [(f"{box}!/mytool/net", 2), (f"{box}!/mytool/core.py", 1)]
+    assert [x.what for x in R.split(rep, inner[0])] == [f"{box}!/mytool/net/{n}.py" for n in ("hash", "http")]
+    # and so in the file, at one run after the other
+    answers = tmp_path / "answers.json"
+    for n in (1, 3, 4, 5):
+        a = R.Answers.load(answers)
+        rep = R.make(files)
+        a.apply(rep, unsure=True)
+        a.keep(rep)
+        a.save()
+        assert len(rep.open) == n
+        doc = json.loads(answers.read_text())
+        for q in doc["questions"]:
+            q["answer"] = "open"
+        answers.write_text(json.dumps(doc))
+
+
 def test_the_package_of_a_tool_is_one_question_with_its_other_files(tmp_path):
     jar = "gradle/wrapper/gradle-wrapper.jar"
     tool = [entry(jar), entry(f"{jar}!/org/gradle/A.class"), entry(f"{jar}!/META-INF/x"), entry("gradlew")]
@@ -784,6 +813,7 @@ def test_the_file_holds_the_answers_and_what_they_were_given_for(tmp_path):
             "what": "gui",
             "why": ["names: bo chen"],
             "not_mine_covers_new_files": True,
+            "done": "n",   # taken over by the tool, so another answer beside it was written there since
         }
     ]
     assert doc["files"] == {n: {e["path"]: e["sha256"][:16] + " 0" for e in files[:2]}}
@@ -1842,7 +1872,7 @@ def test_an_audit_ties_the_list_and_the_report_to_what_the_owner_signed(registry
     real = c.stamp
 
     def says(value):
-        c.stamp = lambda s: {**real(s), "shipped": value}
+        c.stamp = lambda s, **_k: {**real(s), "shipped": value}
         return c.audit([sid], witness=None, check_dns=False)["stamps"][0]["problems"]
     assert says(1) == [] and len(says(True)) == len(says("1")) == 1  # a whole number, and nothing that equals one
 
@@ -1861,7 +1891,7 @@ def test_the_places_of_files_stay_right_when_a_registry_takes_fewer_at_once(regi
         return real(method, path, body, **kw)
 
     monkeypatch.setattr(c, "_request", small)
-    got, _ = c.registered_before({"files": files}, title="M")
+    got, _, _ = c.registered_before({"files": files}, title="M")
     assert [(x["stamp"], x["places"]) for x in got] == [(sid, [2, 4, 6])]
 
 
@@ -1878,18 +1908,18 @@ def test_the_registry_is_asked_with_digests_alone_who_was_first(registry, monkey
     monkeypatch.setattr(
         c, "_request", lambda m, p, body=None, **kw: (sent.append((m, p, body)), real(m, p, body, **kw))[1]
     )
-    got, rest = c.registered_before({"files": files}, title="Moonrise")
+    got, rest, _ = c.registered_before({"files": files}, title="Moonrise")
     assert rest is None  # it was asked with digests alone
     assert {x["stamp"]: (x["places"], x["marked"]) for x in got} == {sid: ([1, 2, 4], [4]), sid2: ([3], [])}
     posts = [b for m, _, b in sent if m == "POST"]
     assert posts and all(b["dry_run"] is True for b in posts)
     assert {k for b in posts for e in b["bundle"]["files"] for k in e} == {"path", "size", "kind", "sha256", "markers"}
-    assert c.registered_before({"files": files[:1]}, title="Moonrise") == ([], None)
+    assert c.registered_before({"files": files[:1]}, title="Moonrise") == ([], None, {})
     # a stamp that shares its content under the same policy refuses nothing
     pol = {"preset": "standard", "contact": "legal@x.example"}
     shared = made(70, "s.py")
     first.register({"files": [shared]}, title="Shared", policy=pol, exclusive=False)
-    assert c.registered_before({"files": [shared]}, title="M", policy=pol, exclusive=False) == ([], None)
+    assert c.registered_before({"files": [shared]}, title="M", policy=pol, exclusive=False) == ([], None, {})
     assert len(c.registered_before({"files": [shared]}, title="M", policy=pol)[0]) == 1
 
 
@@ -2341,6 +2371,7 @@ def test_where_nobody_is_there_somebody_has_to_have_looked_through_the_rest(tmp_
     assert then(files, {"src": MINE, "art": NOT_MINE}) == [
         ("folder", "src", ["src/a.c", "src/deep/b.c"]), ("files", "*", ["top.c"]), ("folder", "art", ["art/x.png"])]
     assert then(files, {"*": MINE}) == [("files", "*", ["top.c"])]
+    # a folder of which nothing is the owner's was not looked through
     assert then(files, looks=True) == [] and set(R.Answers.load(path).looked) == {"", "src", "src/deep"}
     # then only a new folder is asked about, and not what is new in one that somebody looked through
     more = [*files, entry("src/new.c"), entry("other/n.c"), entry("other/m.c", "Moon Harbor")]
@@ -2358,7 +2389,12 @@ def test_a_folder_with_a_file_that_waits_was_not_looked_through():
     a = R.Answers()
     a.apply(rep)
     a.look(rep, [0, 1])
-    assert a.looked == {"a": {R.sha256_hex(b"x.c")[:6]: rep.files[0]["sha256"][:8]}}
+    # what was signed there is known, and what comes there later is asked about
+    assert a.looked == {"a": {"*": "", R.sha256_hex(b"x.c")[:6]: rep.files[0]["sha256"][:8]},
+                        "b": {"*": "", "?": "", R.sha256_hex(b"y.c")[:6]: rep.files[1]["sha256"][:8]}}
+    rep = R.make([*rep.files, entry("a/new.c"), entry("b/new.c")])
+    a.apply(rep)
+    assert [paths(rep, x.at) for x in a.unseen(rep)] == [["b/new.c"]]
 
 
 # ---------------------------------------------------------------- after the third first-time tester
@@ -2454,7 +2490,8 @@ def test_files_that_are_new_since_the_owner_last_looked():
     a.apply(rep)
     assert S.new_files(rep, a, set(range(4))) == []       # at the first release all of it is
     a.look(rep, range(4))
-    assert {d: len(v) for d, v in a.looked.items()} == {"src": 2, "": 1}    # in lib, a file waits for an answer
+    # in lib, a file waits for an answer
+    assert {d: len(v) - 1 for d, v in a.looked.items()} == {"src": 2, "": 1, "lib": 2} and "?" in a.looked["lib"]
     rep.lines[0].answer = NOT_MINE
     a.keep(rep)
     a.look(rep, range(4))
@@ -2674,7 +2711,7 @@ def test_what_was_excluded_before_is_asked_about_once_it_is_not(tmp_path):
     a_path = a.path
     asked, own, said = again(files, NOT_SURE)
     assert asked == [("excluded", "/docs", 2), ("excluded", "/lib/slider.js", 1)] and own == ["a.c"]
-    assert said == ("2 files, such as docs/x.md", ["They were left out before, with --exclude docs."])
+    assert said == ("2 files, such as docs/x.md", ["They fit --exclude docs, which left files out before."])
     asked, own, _ = again(files, NOT_MINE)
     assert len(asked) == 2 and own == ["a.c"]
     assert again([*files, entry("docs/new.md")], None)[:2] == ([], ["a.c"])   # it covers what is new there
@@ -2693,11 +2730,14 @@ def test_the_room_that_is_left_is_told_to_the_owner_alone(registry):
     assert got["features"]["left"] - now["features"]["left"] == room_for([made(1, "a.py")], got["counted"])
     assert now["stamps"]["used"] == 1 and now["verified_domain"] is False
     assert registry["http"].get("/v1/room").status_code == 401
-    # what all owners without a domain share, and the whole registry's, count too
-    registry["settings"].quota_features_unverified_total = now["features"]["used"] + 7
-    assert c.room()["features"]["left"] == 7
-    registry["settings"].quota_features_total = now["features"]["used"] + 3
-    assert c.room()["features"]["left"] == 3
+    # what all owners without a domain share, and the whole registry's, count too. In round numbers: how much either
+    # changes when a stamp lets go of a file would tell everybody which one that was
+    used = now["features"]["used"]
+    for most in ("quota_features_unverified_total", "quota_features_total"):
+        for left, told in ((23_456, 30_000), (20_000, 20_000), (7, 10_000), (0, 0), (-7, 0)):
+            setattr(registry["settings"], most, used + left)
+            assert c.room()["features"]["left"] == told, (most, left)
+        setattr(registry["settings"], most, 0)
 
 
 def test_a_match_that_no_check_shows_is_not_named(registry):
@@ -2716,9 +2756,19 @@ def test_a_match_that_no_check_shows_is_not_named(registry):
 
 
 # ---------------------------------------------------------------- the command
+class Killed(BaseException):
+    """What the command cannot catch, as when the window is closed."""
+
+
 class Terminal(io.StringIO):
     def isatty(self) -> bool:
         return True
+
+    def readline(self, *size) -> str:
+        line = super().readline(*size)
+        if line in ("^C\n", "^K\n"):
+            raise KeyboardInterrupt if line == "^C\n" else Killed
+        return line
 
 
 @pytest.fixture()
@@ -2830,7 +2880,7 @@ def test_with_nobody_there_open_questions_stop_the_registration_before_anything_
     answer(shell, folder="not mine", names="mine")
     # and nobody has seen yet what says nothing of whose it is
     done, out = shell["register"]()
-    assert done == 3 and "NOT REGISTERED: nobody has looked through the files that would be registered yet." in out
+    assert done == 3 and "NOT REGISTERED: nobody has looked through these files yet." in out
     assert "2 files in which no copyright holder was found\n    src/c.py\n    src/util.py\n" in out and "--yes" in out
     assert {m for m, _ in shell["asked"]} == {"GET"} and stamps(registry) == 0
     answer(shell, rest="mine")
@@ -2966,8 +3016,8 @@ def test_whoever_stops_is_told_that_nothing_was_registered(shell, registry, monk
 def test_the_list_of_what_is_not_claimed_is_spoken_of_only_where_it_goes(shell, registry, monkeypatch):
     monkeypatch.setattr(shell["cli"], "MOST_LISTED", 2)
     done, out = shell["register"](typed=THEIRS)
-    assert done == 0 and "The stamp will not list the 3 files that you ship and do not claim, since it can list 2 at " \
-        "most." in out and "The SHA-256 of" not in out and last_stamp(shell, registry)["shipped"] == 0
+    assert done == 0 and "The stamp will not list the 3 files that you ship and said are not yours, since it can " \
+        "list 2 at most." in out and "The SHA-256 of" not in out and last_stamp(shell, registry)["shipped"] == 0
     monkeypatch.setattr(shell["cli"], "MOST_LISTED", 3)
     done, out = shell["register"]("--version", "2", typed=[])
     assert done == 0 and "The SHA-256 of 3 files" in out and last_stamp(shell, registry)["shipped"] == 3
@@ -3047,9 +3097,9 @@ def test_files_that_others_signed_are_told_of_once(shell, registry, tmp_path, mo
     assert done == 0 and out.count("Engine Works Ltd") == 1
     assert "1 file signed by Engine Works Ltd, with a key that you have not proven" in out
     assert "If a key is yours, prove it first with `grantstamp owner publisher`." in out
-    assert "(3 files, and 4 more listed as not claimed, " in out  # the signed one, and three that are not theirs
+    assert "(3 files, and 3 more listed as not claimed, " in out  # what the owner said is not theirs, and no more
     stamp = last_stamp(shell, registry)
-    assert stamp["shipped"] == 4 and not stamp.get("third_party")  # nothing of the signed file was sent
+    assert stamp["shipped"] == 3 and not stamp.get("third_party")  # nothing of the signed file was sent
 
 
 def test_a_dry_run_shows_the_questions_and_keeps_and_sends_nothing(shell, registry):
@@ -3347,8 +3397,13 @@ def test_new_files_that_are_left_out_unasked_are_shown_before_the_registry_can_f
     done, out = shell["register"]("--version", "2", typed=[])
     assert done == 0 and "left out without asking: 1 file that you were not asked about" in out
     assert "third_party/glue.c" in out and "not_told" not in json.loads(shell["answers"].read_text())
-    done, out = shell["register"]("--version", "3", typed=[])
-    assert done == 0 and "glue.c" not in out                      # it is no longer new
+    # after that it is no longer new, and each release goes on naming it in a line, as it can be the owner's own
+    later = "\n  1 file that you were never asked about, as it came later to what you had said is not yours: " \
+            "third_party/glue.c\n"
+    assert later not in out
+    for version in "34":
+        done, out = shell["register"]("--version", version, typed=[])
+        assert done == 0 and "that you were not asked about" not in out and later in out
 
 
 def test_what_is_not_theirs_stays_so_and_is_shown_once_it_names_nobody_but_them(shell, registry):
@@ -3411,15 +3466,16 @@ def test_an_earlier_stamp_that_claims_what_is_not_the_owners_is_told_of(shell, r
     (shell["home"] / "reports" / "odd.files.json").write_text("[1]")
     done, out = shell["register"]("--version", "2")
     assert done == 0 and last_stamp(shell, registry)["files"] == 3
-    assert "Earlier stamps of yours claim files that you now say are not yours, or earlier versions of them." in out
-    assert f"\n  {first}  1 file: src/shade.py\n" in out and out.count("  1 file: ") == 1
-    assert "grantstamp withdraw <stamp>" in out
+    assert "Earlier stamps of yours claim files that you now say are not yours. A new stamp does not end that." in out
+    assert f"\n  Moonrise ({first})  1 file: src/shade.py\n" in out and out.count("  1 file: ") == 1
+    assert "`grantstamp disclaim FILE` lets go of single files in all of your stamps:" in out
     # not a file that the owner claims still, though a copy of it lies in a folder that is not theirs
     own = shell["game"] / "src" / "util.py"
     (shell["game"] / "third_party" / "util.py").write_bytes(own.read_bytes())
     done, out = shell["register"]("--version", "3", typed=["m"])
     assert done == 0 and last_stamp(shell, registry)["files"] == 3
-    assert not [x for x in out.splitlines() if x.startswith("  stamp_") and "util.py" in x]
+    assert "Earlier stamps of yours" in out
+    assert not [x for x in out.splitlines() if x.startswith("  Moonrise ") and "util.py" in x]
 
 
 def test_the_last_lines_count_what_is_registered(shell, registry):
@@ -3523,7 +3579,7 @@ def test_what_exclude_left_out_is_not_claimed_later_without_a_word(shell, regist
     assert last_stamp(shell, registry)["files"] == 2
     assert json.loads(shell["answers"].read_text())["excluded"] == ["/src/util.py"]
     done, out = shell["register"]("--version", "2")
-    assert done == 3 and "src/util.py\n    It was left out before, with --exclude src/util.py." in out
+    assert done == 3 and "src/util.py\n    It fits --exclude src/util.py, which left files out before." in out
     assert shell["register"]("--version", "2", "--exclude", "src/util.py")[0] == 0
     done, out = shell["register"]("--version", "3", typed=["m"])
     assert done == 0 and last_stamp(shell, registry)["files"] == 3
@@ -3537,10 +3593,11 @@ def test_an_earlier_version_that_is_claimed_is_told_of_until_it_is_withdrawn(she
     shade.write_bytes(shade.read_bytes() + b"# one line more\n")
     answer(shell, folder="not mine", names="not mine")
     done, out = shell["register"]("--version", "2")
-    assert done == 0 and f"\n  {first}  1 file: src/shade.py\n" in out
+    assert done == 0 and "Earlier stamps of this project claim 1 file with other contents, at the same path as " in out
+    assert "Earlier stamps of yours" not in out   # none claims the file that is not theirs now
     assert shell["run"]("withdraw", first)[0] == 0
     done, out = shell["register"]("--version", "3")
-    assert done == 0 and "Earlier stamps of yours" not in out
+    assert done == 0 and "Earlier stamps of" not in out
 
 
 def test_a_project_too_large_for_the_account_is_told_before_any_question(shell, registry, monkeypatch):
@@ -3567,7 +3624,8 @@ def test_a_project_too_large_for_the_account_is_told_before_any_question(shell, 
 
 def test_where_nobody_is_there_the_names_are_to_be_answered_first(shell, registry):
     done, out = shell["register"]()
-    assert done == 3 and "1. Answer about the names first, in " in out and "That settles each file whose" in out
+    assert done == 3 and "1. Answer about the names first, in " in out
+    assert "That settles the files that name nobody else but the owner." in out
     doc = json.loads(shell["answers"].read_text())
     doc["names"] = {"Lior Halphon": "not mine"}
     shell["answers"].write_text(json.dumps(doc))
@@ -3624,7 +3682,7 @@ def test_in_a_build_job_only_what_somebody_looked_through_is_signed(shell, regis
     assert shell["register"](typed=THEIRS)[0] == 0
     seen = [R.sha256_hex(n.encode())[:6] + R.sha256_hex((shell["game"] / "src" / n).read_bytes())[:8]
             for n in ("main.py", "util.py", "c.py")]
-    assert json.loads(shell["answers"].read_text())["looked_at"] == {"src": " ".join(sorted(seen))}
+    assert json.loads(shell["answers"].read_text())["looked_at"] == {"src": " ".join(["*", *sorted(seen)])}
     (shell["game"] / "src" / "more.py").write_bytes(code(50))        # beside what the owner has looked through
     assert shell["register"]("--version", "2")[0] == 0 and last_stamp(shell, registry)["files"] == 4
     for name in ("a", "b"):
@@ -3996,9 +4054,9 @@ def test_earlier_stamps_with_what_goes_at_the_last_question_are_named_before_sig
     assert shell["register"](typed=THEIRS)[0] == 0
     first = shell["last"][-1]
     done, out = shell["register"]("--version", "2", typed=["src/util.py"], last="")
-    told = "\nEarlier stamps of yours claim files that you now say are not yours, or earlier versions of them."
+    told = "\nEarlier stamps of yours claim files that you now say are not yours."
     assert done == "nothing was registered" and stamps(registry) == 1
-    assert out.count(told) == 1 and f"\n  {first}  1 file: src/util.py\n" in out
+    assert out.count(told) == 1 and f"\n  Moonrise ({first})  1 file: src/util.py\n" in out
     assert out.index("Left out as not yours: 1 file: src/util.py.") < out.index(told)
     # where nothing earlier claims it, nothing is said
     (shell["game"] / "src" / "new.py").write_bytes(code(50))
@@ -4155,8 +4213,9 @@ def test_what_the_owner_took_back_is_not_told_of_later(tmp_path):
     assert not a.untold
 
 
-def test_a_file_that_was_the_owners_and_goes_with_a_folder_now_is_told_of(tmp_path):
-    """A "mine" moved with a file into a folder that is not the owner's. When the file changed, it went unsaid."""
+def test_a_file_that_was_the_owners_and_would_go_with_a_folder_now_is_asked_about(tmp_path):
+    """A "mine" moved with a file into a folder that is not the owner's. When the file changed, it was left out as the
+    folder is. That went unsaid once, and was only told of until 0.7.10."""
     gui = [entry(f"gui/{n}.c", "Bo Chen") for n in "abcd"]
     own = [entry(f"src/{n}.c") for n in "abcdef"]
     was = entry("src/x.c", "Cy Diaz")
@@ -4164,7 +4223,14 @@ def test_a_file_that_was_the_owners_and_goes_with_a_folder_now_is_told_of(tmp_pa
     moved = {**was, "path": "gui/x.c"}
     assert "gui/x.c" in claimed(release([*gui, moved, *own], tmp_path)[0])
     rep, _ = release([*gui, entry("gui/x.c", "Di Evans"), *own], tmp_path)
-    assert "gui/x.c" not in claimed(rep) and paths(rep, rep.follow) == ["gui/x.c"]
+    assert "gui/x.c" not in claimed(rep) and [paths(rep, x.at) for x in rep.open] == [["gui/x.c"]] and not rep.follow
+    assert R.describe(rep, rep.open[0]) == ("gui/x.c", [
+        "It names Di Evans.", "It is what you said is yours, and other answers of yours would leave it out now."])
+    rep, _ = release([*gui, entry("gui/x.c", "Di Evans"), *own], tmp_path, {"Di Evans": MINE})
+    assert "gui/x.c" in claimed(rep) and not rep.open
+    # a new file there goes with the folder as before, and is told of
+    rep, _ = release([*gui, entry("gui/x.c", "Di Evans"), entry("gui/new.c"), *own], tmp_path)
+    assert "gui/new.c" not in claimed(rep) and paths(rep, rep.follow) == ["gui/new.c"] and not rep.open
 
 
 def test_where_nobody_is_there_the_files_from_elsewhere_are_shown_too(shell, registry):
@@ -4181,7 +4247,8 @@ def test_where_nobody_is_there_the_files_from_elsewhere_are_shown_too(shell, reg
     answer(shell, rest="mine")
     done, out = shell["register"]()
     assert done == 0 and "third_party/glue.c" in out and "src/util.py: Copied from https://x.example/util.py" in out
-    assert "glue.c" not in shell["register"]("--version", "2")[1]
+    out = shell["register"]("--version", "2")[1]
+    assert "that you were not asked about" not in out and "that you were never asked about, as it came later" in out
 
 
 # ---------------------------------------------------------------- after the review of what that tester led to
@@ -4310,7 +4377,7 @@ def test_every_question_can_be_opened_in_the_file(tmp_path, kind):
         why = R.describe(rep, next(x for x in rep.open if paths(rep, x.at) == ["x/a.c"]))[1]
         assert why[0].startswith({"copy": "It is the same, byte for byte, as vendor/p.c",
                                   "beside": "It lies in x with ",
-                                  "excluded": "It was left out before, with --exclude x",
+                                  "excluded": "It fits --exclude x, which left files out before",
                                   "typed": "It was asked about before, and has no answer yet."}[kind]), why
         a.keep(rep)
         a.save()

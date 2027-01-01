@@ -80,6 +80,7 @@ def _stamps(store, oid: str, n: int, files: list[dict], policy: dict | None = No
 def test_an_upload_asks_once_which_of_its_procedures_are_published(reg, monkeypatch):
     """In one statement, however many procedures its files name. The refusal names the first twenty."""
     _store, first, _second = reg
+    first.features()   # a client asks once what the registry can do
     took = []
     for n in (4, 400):
         files = [{**f, "recipes": {f"{4 * i + j:064x}": {"s": 0, "h": FEATS[:8]} for j in range(4)}}

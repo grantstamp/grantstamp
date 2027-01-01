@@ -237,6 +237,54 @@ CREATE TABLE IF NOT EXISTS stamp_markers (
   file_id BIGINT NOT NULL
 );
 
+-- who ships a file and does not claim it: the table above, once for each owner and file, however many of the owner's
+-- stamps list it (0.7.10). An owner is asked about files that others list, and no more than how many they are. The log
+-- is public, and gives the second of each registration. So what others are told changes once a week, for all lists
+-- together (Store.renew_lists).
+-- n: how many of the owner's stamps list the file now. let_go: how many of those claimed it before, and let go of it.
+-- shown: whether others are told, which stands as it was when the week began
+CREATE TABLE IF NOT EXISTS lists (
+  sha256 TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  let_go INTEGER NOT NULL,
+  shown INTEGER NOT NULL,
+  PRIMARY KEY (sha256, owner_id)
+);
+
+-- what an owner signed about files of a stamp that are not theirs after all (0.7.10), by the log entry that holds its
+-- digest. The salt opens the list of hashes that it covers, which are those in "shipped" that name this entry
+CREATE TABLE IF NOT EXISTS disclaimers (
+  stamp_id TEXT NOT NULL,
+  seq BIGINT NOT NULL,
+  kid TEXT NOT NULL,
+  jws TEXT NOT NULL,
+  salt TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  ts BIGINT NOT NULL,
+  PRIMARY KEY (stamp_id, seq)
+);
+
+-- what an owner took out of a stamp while a case held it, so that the same account does not register it again (0.7.10).
+-- held: the operator had suspended the stamp without a case, so no case says when it ends
+CREATE TABLE IF NOT EXISTS barred (
+  owner_id TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  stamp_id TEXT NOT NULL,
+  held INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (owner_id, sha256, stamp_id)
+);
+
+-- the files that an owner claims and others list as not theirs, or the owner in another stamp, by their hashes: when
+-- the owner was asked whether each is theirs, or 0 where that comes with the next week (0.7.10). By the hash, since an
+-- owner can have the same file in hundreds of stamps, and is asked once
+CREATE TABLE IF NOT EXISTS questions (
+  owner_id TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  asked BIGINT NOT NULL,
+  PRIMARY KEY (owner_id, sha256)
+);
+
 CREATE TABLE IF NOT EXISTS events (
   id {AUTOID},
   ts BIGINT NOT NULL,
@@ -484,7 +532,8 @@ COLUMNS = [
     ("disputes", "appeal_decided", "BIGINT"),
     ("stamps", "status_cause", "TEXT"),
     ("recoveries", "cancelled", "BIGINT"),
-    ("files", "third_party", "INTEGER"),   # 1: signed by a key its owner has not proven, so no claim (0.7.2)
+    # 1: signed by a key its owner has not proven, so no claim (0.7.2). 2: its owner let go of it (0.7.10)
+    ("files", "third_party", "INTEGER"),
     ("files", "origin", "TEXT"),           # the arbiter's statement that confirmed this exact file's origin (0.7.2)
     ("files", "cond_key", "TEXT"),         # a claim that counts only for copies signed with this key (0.7.2)
     ("stamps", "seq", "BIGINT"),           # the log entry that registered the stamp: ties between stamps (0.7.2)
@@ -501,6 +550,11 @@ COLUMNS = [
     ("agents", "directory", "BIGINT"),     # when a key directory at its address showed that it is its own (0.7.8)
     ("stamps", "shipped", "INTEGER"),      # how many files it lists as shipped and not claimed, in the table shipped
     ("stamps", "report", "TEXT"),          # what the owner's claim says of the report that they answered (0.7.9)
+    ("stamps", "disclaimed", "INTEGER"),   # how many of its different files the owner let go of since (0.7.10)
+    # the entry of the owner's statement that let go of it, of a file that the stamp claimed before. The stamp's row of
+    # the file goes with a purge and says 1 where somebody else signed the file, so this is what keeps it out (0.7.10)
+    ("shipped", "disclaimed", "BIGINT"),
+    ("upload_commits", "closed", "TEXT"),  # of its files that were let go of: their leaves in its tree, by their places
 ]
 
 # Indexes made after the columns that they need, of which some came later
@@ -514,6 +568,9 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS files_uncommitted ON files (stamp_id) WHERE commit_seq IS NULL",
     # the signed-only files alone, which few are: who else registered the bytes of a file so (matching.TWINS)
     "CREATE INDEX IF NOT EXISTS files_signed ON files (sha256) WHERE cond_key IS NOT NULL",
+    # the lists by their files, some at a time (Store.renew_lists), and the owners who are to be asked (0.7.10)
+    "CREATE INDEX IF NOT EXISTS shipped_sha ON shipped (sha256)",
+    "CREATE INDEX IF NOT EXISTS questions_wait ON questions (owner_id) WHERE asked = 0",
     # the alerts that wait to be sent, which every sweep asks for
     "CREATE INDEX IF NOT EXISTS alerts_unsent ON alerts (owner_id, ts) WHERE sent IS NULL",
 ]

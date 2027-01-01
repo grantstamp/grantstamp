@@ -42,7 +42,7 @@ MAX_RESOURCES = 64 << 20   # bytes of a program's resources that are looked thro
 YEAR = r"(?:19|20)\d\d"
 # not in a longer word, as "Copyright-Hinweise" and "Copyright- und Lizenzdetails" are
 _MARK = re.compile(r"(?:SPDX-File)?copyright(?:text)?(?:\b|(?=__))(?!-\s?[^\W\d_]):?|\(c\)|&copy;|\u00a9", re.I)
-# what code gives something called copyright. Some write a space before the arguments
+# what code gives something of that name. A space can stand before the arguments
 _CALL = re.compile(r"\s*(?:[:=]\s*[\w.$]+\(|=\s*[\w.$]+\s\([^()]*\)\s*;)")
 # what stands between such a key and its value
 _KEY = re.compile(r"\w*[\"']?\s*(?:(?:=>|[:=,(])\s*[uUrRbBfF]{0,2}[\"'`]|>)")
@@ -148,6 +148,16 @@ def tidy(text: str, most: int = MAX_NAME) -> str:
     text = "".join(" " if unicodedata.category(c)[0] in "CZ" else c for c in text)
     text = re.sub(r"\s+", " ", text).strip()
     return text if len(text) <= most else text[:most - 3].rstrip() + "..."
+
+
+def short(path: str, most: int = MAX_NAME) -> str:
+    """A path as it is shown: as tidy() does, but a long one is cut in its middle. Its end says which file it is. Cut
+    there, two files of a deep folder looked alike, and the owner signed about one of them (0.7.10)."""
+    path = tidy(path, len(path) + 1)
+    if len(path) <= most:
+        return path
+    first = (most - 5) // 3
+    return f"{path[:first].rstrip()} ... {path[first + 5 - most:].lstrip()}"
 
 
 @lru_cache(maxsize=1 << 17)   # asked about the same ones many times
@@ -1008,6 +1018,36 @@ def made_from(path: str) -> str:
     """The file that this one was made from by a tool and belongs to, by its name, or ""."""
     m = _TIED.fullmatch(path) if len(path) <= MAX_PATH else None
     return m[1] if m else ""
+
+
+# what bundlers write for the web, with a hash of what is in the file in its name, as "index-BwZ3x9aK.js" and
+# "vendor.3f2a1b9c.chunk.js" (0.7.10): hex digits, of which some are letters, or eight letters and digits of both cases
+_BUILT = re.compile(r"(.+?)((?:\.(?:chunk|bundle|min|module|legacy|async))*\.(?:[cm]?js|css|wasm|json|svg|png|jpe?g|"
+                    r"gif|webp|avif|ico|woff2?|ttf|otf|eot|mp[34]|webm|ogg|txt|html)(?:\.map)?)", re.I)
+_HEX = re.compile(r"(?<![0-9A-Za-z])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{6,64}(?![0-9A-Za-z])")
+_MIXED = re.compile(r"(?<=[-.])(?=[\w-]*[A-Z])(?=[\w-]*[a-z0-9])(?![a-z]*(?:[A-Z][a-z]+)+\d*$)[0-9A-Za-z_-]{8}$")
+# what can be such a hash, and a word or a date as well: "QKZWXYAB", "BwZkabcd", "48213957"
+_MAYBE = re.compile(r"(?<=[-.])(?=[\w-]*[A-Z0-9])[0-9A-Za-z_-]{8}$")
+
+
+def unhashed(name: str) -> str:
+    """The name of a file from a bundler without the hash in it, which changes with each build, or "" when it holds
+    none. "MyWidget" in a name is no hash, nor is "Version2" or a date."""
+    return _without(name, _HEX, _MIXED)
+
+
+def piece(name: str) -> tuple[str, bool]:
+    """The same, and whether that was surely a hash. One name in five that esbuild writes holds letters alone, which can
+    be a word too. Beside another name that is the same but for such a part, it is the next build of that one."""
+    return (sure, True) if (sure := unhashed(name)) else (_without(name, _MAYBE), False)
+
+
+def _without(name: str, *hashes: re.Pattern[str]) -> str:
+    m = _BUILT.fullmatch(name) if len(name) <= 300 else None
+    for hashed in hashes if m else ():
+        if (cut := hashed.sub("#", m[1])) != m[1] and cut.strip("#-._"):
+            return cut + m[2]
+    return ""
 
 
 def is_package(archive: str, members: Iterable[str] = ()) -> bool:

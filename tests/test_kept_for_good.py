@@ -794,7 +794,8 @@ def test_what_a_change_tells_others_counts_as_what_it_adds(world, monkeypatch):
         first.register({"files": [_file(1)]}, title=f"t{i}", exclusive=False)
     limiter, key = ratelimit_of(world), f"kept:{second.oid}"
     left = lambda k=key: limiter._buckets[k].tokens  # noqa: E731
-    limiter._buckets.clear()
+    monkeypatch.setattr(ratelimit, "time", SimpleNamespace(monotonic=lambda now=time.monotonic(): now))
+    limiter._buckets.clear()    # and the clock stands still: a slow machine gets no room back while it works
     second.register({"files": [_file(9)]}, title="alone", exclusive=False)
     alone = app_module.KEPT_UNVERIFIED - left()
     before, pool = left(), left(f"kept:{ACCOUNTS}")
@@ -1180,15 +1181,21 @@ def test_a_check_that_takes_long_to_match_costs_more(tmp_path, monkeypatch):
         c.register({"files": [_file(1, chunks=FEATS)]}, title=f"t{i}")
     body = {"bundle": {"files": [_file(1, chunks=FEATS)]}, "use": "port"}
     left = lambda: ratelimit_of(w)._buckets["anonymous:" + w.store.principal_hash("ip:testclient")].tokens  # noqa: E731
+
+    def is_left(want, since):   # half a unit comes back each second, and a slow machine takes many
+        return want - 0.1 <= left() <= want + 0.1 + (time.monotonic() - since) / 2
+
     ratelimit_of(w)._buckets.clear()
-    assert w.http.post("/v1/check", json=body).status_code == 200 and left() == pytest.approx(29, abs=0.1)
+    t = time.monotonic()
+    assert w.http.post("/v1/check", json=body).status_code == 200 and is_left(29, t)
     spent, real = [], app_module.Budget
     monkeypatch.setattr(app_module, "Budget", lambda *a, **k: spent.append(real(*a, **k)) or spent[-1])
     ratelimit_of(w)._buckets.clear()
     assert w.http.post("/v1/check", json=body).status_code == 200
     monkeypatch.setattr(app_module, "CHECK_COST", spent[0].cost / 8.5)
     ratelimit_of(w)._buckets.clear()
-    assert w.http.post("/v1/check", json=body).status_code == 200 and left() == pytest.approx(30 - 8.5, abs=0.1)
+    t = time.monotonic()
+    assert w.http.post("/v1/check", json=body).status_code == 200 and is_left(30 - 8.5, t)
     # one that costs more than its caller has is answered, and the next one waits
     monkeypatch.setattr(app_module, "CHECK_COST", spent[0].cost / 100)
     assert w.http.post("/v1/check", json=body).status_code == 200 and left() < -70
@@ -1196,10 +1203,11 @@ def test_a_check_that_takes_long_to_match_costs_more(tmp_path, monkeypatch):
     # one that is refused in the end pays for what was done until then (eleventh review of 0.7.8)
     ratelimit_of(w)._buckets.clear()
     w.settings.max_cost = spent[0].cost - 1
+    t = time.monotonic()
     assert w.http.post("/v1/check", json=body).status_code == 413
     done = spent[-1].cost
     assert spent[0].cost / 10 < done < spent[0].cost
-    assert left() == pytest.approx(30 - 100 * done / spent[0].cost, abs=0.1)
+    assert is_left(30 - 100 * done / spent[0].cost, t)
 
 
 def test_a_call_for_tokens_that_is_refused_pays_for_its_reading(tmp_path):
@@ -1942,11 +1950,13 @@ class Breaks:
 
 
 def test_a_request_that_fails_leaves_nothing_behind(tmp_path, monkeypatch):
-    """Of 35 kinds of request, 15 wrote their parts one by one. One that failed in between left an account whose key
-    the log did not know, a case whose stamp's owner never heard of it, or a change that no entry of the log told of."""
+    """Of 35 kinds of request in 0.7.7, 15 wrote their parts one by one. One that failed in between left an account
+    whose key the log did not know, a case whose stamp's owner never heard of it, or a change that no entry of the log
+    told of."""
     arbiter, second, late = generate_key(), generate_key(), generate_key()
     monkeypatch.setattr(app_module, "RECOVERIES_FROM_ONE", MANY)
     monkeypatch.setattr(app_module, "RECOVERIES_A_DAY", MANY)
+    monkeypatch.setattr("grantstamp.client._lost", lambda exc: False)   # nothing is sent again here
     w = _world(tmp_path, arbiter_keys=json.dumps([public_jwk(arbiter), public_jwk(second)]))
     w.http = TestClient(w.app, raise_server_exceptions=False)
     w.store.undelivered_alerts(0)
@@ -1968,6 +1978,10 @@ def test_a_request_that_fails_leaves_nothing_behind(tmp_path, monkeypatch):
         judge.arbiter_statement(cases[name], "decide", status="upheld", reason="r", without_notice=True)
     a.appeal(cases["appealed"], "wrong")
     w.store.db.execute("UPDATE disputes SET respond_by = 1 WHERE id = ?", (cases["overdue"],))
+    several, held = stamp(a, 40, 41, 42, **share), stamp(a, 43, 44)
+    for i in (45, 46):   # others who are asked, as somebody says that the same file is not theirs
+        stamp(_owner(w, f"Also {i}"), 40 if i == 45 else 47, i, **share)
+    judge.arbiter_statement(anyone.dispute(held, "C", "c@x.example", "r")["id"], "notice", days=5, sent_to="x")
     agent = Client("http://testserver", generate_key(), http=w.http).create_agent("Agent")["agent"]["id"]
     waits = Client("http://testserver", late, http=w.http).recovery_request(b.oid)["recovery"]["id"]
     due = Client("http://testserver", generate_key(), http=w.http).recovery_request(b.oid)["recovery"]["id"]
@@ -2003,6 +2017,11 @@ def test_a_request_that_fails_leaves_nothing_behind(tmp_path, monkeypatch):
         "a listing": lambda: a.set_listed(plain, False),
         "an attestation": lambda: a.attest(plain),
         "a withdrawal": lambda: a.withdraw(gone),
+        "a withdrawal under a case": lambda: a.withdraw(held),
+        "files let go of": lambda: a.disclaim(several, [_file(40)["sha256"]]),
+        "a list of files": lambda: a.register({"files": [_file(48)], "shipped": [_file(47)["sha256"]]}, title="n"),
+        "the lists of a week": lambda: w.store._renew("", "g", int(time.time()) + 9),
+        "the questions of a week": lambda: w.store._ask_some(),
         "a ticket": lambda: a.move_ticket(a.oid, "https://z.example", [plain]),
         "a revocation": lambda: a.revoke("some"),
         "a check": lambda: anyone.check({"files": [_file(1), _file(3)]}, use="port"),
@@ -2016,6 +2035,7 @@ def test_a_request_that_fails_leaves_nothing_behind(tmp_path, monkeypatch):
         "an appeal": lambda: a.appeal(cases["decided"], "no"),
         "a lapse": lambda: w.store.lapse_overdue_notices(),
         "a stamp's status": lambda: admin.set_stamp_status(w.store, plain, "suspended"),
+        "a stamp set free": lambda: admin.set_stamp_status(w.store, held, "withdrawn"),
         "an owner's status": lambda: admin.set_owner_status(w.store, b.oid, "suspended"),
         "an owner's name": lambda: admin.edit_owner(w.store, a.oid, name="A2", url="https://a.example"),
         "an identity": lambda: admin.verify_identity(w.store, a.oid, "A Person"),
